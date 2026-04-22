@@ -61,6 +61,11 @@ class FPDropDownTableViewCell: UITableViewCell {
         self.valueDropdownField.isEnabled = !item.readOnly
         self.arrayToShow = self.cellItem.getDropdownOptions()
         self.setDropDownField()
+
+        // Accessibility identifiers for XCUITest.
+        let fieldKey = item.name ?? item.objectStringId ?? "unknown_\(item.sortPosition ?? "0")"
+        self.accessibilityIdentifier = FPFormAccessibilityIdentifiers.field(fieldKey)
+        self.valueDropdownField.accessibilityIdentifier = FPFormAccessibilityIdentifiers.fieldTrigger(fieldKey)
     }
 
     private func setItemValue(_ value: String?) {
