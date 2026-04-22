@@ -110,6 +110,12 @@ class FPTableCollectionViewCell: UITableViewCell {
         self.titleText = displayName
         self.tableIndexPath = indexPath
         self.btnAddRow.isHidden = !isShowAddRow
+
+        // Accessibility identifiers for XCUITest.
+        let fieldKey = item.name ?? item.objectStringId ?? "unknown_\(item.sortPosition ?? "0")"
+        self.accessibilityIdentifier = FPFormAccessibilityIdentifiers.field(fieldKey)
+        self.btnAddRow.accessibilityIdentifier = FPFormAccessibilityIdentifiers.tableAddRow(fieldKey)
+        self.collMain.accessibilityIdentifier = FPFormAccessibilityIdentifiers.tableEditFieldsTable
         
         // Ensure viewModel exists before setting cellItem
         if viewModel == nil {
