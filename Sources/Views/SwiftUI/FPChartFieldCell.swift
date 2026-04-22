@@ -2,16 +2,17 @@ import SwiftUI
 
 struct FPChartFieldCell: View {
     let displayName: String
+    var fieldKey: String = ""
     var isNoChartData: Bool = true
     var linChartView:LineChartView? = nil
     var onBottomBtnClicked: (() -> Void)? = nil
-    
+
     var body: some View {
         VStack(alignment: .leading) {
             SwiftUI.Text(displayName)
                 .font(.headline)
                 .foregroundColor(Color("ZT-Black"))
-           
+
             if isNoChartData{
                 HStack {
                     Spacer()
@@ -27,7 +28,7 @@ struct FPChartFieldCell: View {
                         .offset(x: -10, y: 0)
                 }
             }
-            
+
             Button(action: {
                 onBottomBtnClicked?()
             }) {
@@ -42,9 +43,11 @@ struct FPChartFieldCell: View {
                             .fill(Color("BT-Primary"))
                     )
             }
+            .accessibilityIdentifier(fieldKey.isEmpty ? "" : FPFormAccessibilityIdentifiers.configureChart(fieldKey))
         }
         .padding([.vertical, .leading], 10)
         .background(Color.white)
+        .accessibilityIdentifier(fieldKey.isEmpty ? "" : FPFormAccessibilityIdentifiers.field(fieldKey))
     }
 }
 

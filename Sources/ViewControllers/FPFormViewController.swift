@@ -1950,6 +1950,7 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
         cell?.contentConfiguration = UIHostingConfiguration {
             FPChartFieldCell(
                 displayName: sectionItem.displayName?.handleAndDisplayApostrophe() ?? "",
+                fieldKey: sectionItem.name ?? sectionItem.objectStringId ?? "",
                 isNoChartData: isNoChartData,
                 linChartView: linChartView) {
                     self.btnViewChartClickedAt(indexPth: indexPath)
