@@ -21,6 +21,8 @@ struct FPDeficiencySegmentCell: View {
     @FocusState private var isFocused: Bool
     @State var showCustomReasonOptions:Bool = false
     
+    private var a11yFieldKey: String { fieldItem.name ?? fieldItem.objectStringId ?? "unknown_\(fieldItem.sortPosition ?? "0")" }
+
     @ViewBuilder
     var body: some View {
         ZStack {
@@ -36,6 +38,7 @@ struct FPDeficiencySegmentCell: View {
                 segmentOptions = getSegmentOptions()
                 showCustomReasonOptions = fieldItem.openDeficencySelectedOption(value: reasonsComponent?.value ?? "")
             }
+            .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
         }
     }
     
@@ -53,6 +56,7 @@ struct FPDeficiencySegmentCell: View {
         }
         .disabled(isViewOnly)
         .frame(height: 40.0)
+        .accessibilityIdentifier(FPFormAccessibilityIdentifiers.fieldTrigger(a11yFieldKey))
     }
     
     @ViewBuilder
