@@ -36,6 +36,9 @@ internal import PPSSignatureView
         super.viewDidLoad()
         clearButton = UIBarButtonItem(title: FPLocalizationHelper.localize("lbl_Clear"), style: .plain, target: self, action: #selector(self.clearSignatureView(_:)))
         saveButton = UIBarButtonItem(title: FPLocalizationHelper.localize("SAVE"), style: .plain, target: self, action: #selector(self.saveSignature(_:)))
+        clearButton?.accessibilityIdentifier = FPFormAccessibilityIdentifiers.signatureClearGlobal
+        saveButton?.accessibilityIdentifier = FPFormAccessibilityIdentifiers.signatureSaveGlobal
+        signatureImageBackgroundView.accessibilityIdentifier = FPFormAccessibilityIdentifiers.signatureCanvasGlobal
         navigationItem.rightBarButtonItems = [saveButton, clearButton] as? [UIBarButtonItem]
         outerSignatureView.layer.borderWidth = 1.0
         outerSignatureView.layer.borderColor = UIColor(red: 64 / 255.0, green: 164 / 255.0, blue: 28 / 255.0, alpha: 1.0).cgColor

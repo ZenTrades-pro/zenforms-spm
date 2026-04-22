@@ -11,6 +11,8 @@ struct FPSignatureFieldCell: View {
     
     @State var localImge = Image("WhiteImage")
 
+    private var a11yFieldKey: String { fieldItem.name ?? fieldItem.objectStringId ?? "unknown_\(fieldItem.sortPosition ?? "0")" }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -29,6 +31,7 @@ struct FPSignatureFieldCell: View {
                             .font(.subheadline.weight(.medium))
                             .multilineTextAlignment(.trailing)
                     }
+                    .accessibilityIdentifier(FPFormAccessibilityIdentifiers.fieldTrigger(a11yFieldKey))
                 }
             }
             if !isImageHidden(){
@@ -59,6 +62,7 @@ struct FPSignatureFieldCell: View {
                 }
             }
         }
+        .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     
     func fetchAttributedString() -> AttributedString {

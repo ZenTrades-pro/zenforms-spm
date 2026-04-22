@@ -52,6 +52,12 @@ public enum FPFormAccessibilityIdentifiers {
     public static func signatureCanvas(_ key: String) -> String  { "FPForm_Field_\(key)_SignatureCanvas" }
     public static func signatureSave(_ key: String) -> String    { "FPForm_Field_\(key)_SignatureSave" }
 
+    // Signature sub-screen runs modally and doesn't know which field triggered it,
+    // so generic identifiers are used on the VC itself.
+    public static let signatureCanvasGlobal  = "FPForm_Signature_Canvas"
+    public static let signatureSaveGlobal    = "FPForm_Signature_SaveButton"
+    public static let signatureClearGlobal   = "FPForm_Signature_ClearButton"
+
     // MARK: - Attachment / media triggers
 
     public static func chooseAttachment(_ key: String) -> String { "FPForm_Field_\(key)_ChooseAttachment" }
