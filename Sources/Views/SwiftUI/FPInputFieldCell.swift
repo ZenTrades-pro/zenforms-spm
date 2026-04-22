@@ -61,6 +61,8 @@ struct FPInputFieldCell: View {
     }
 
     
+    private var a11yFieldKey: String { fieldItem.name ?? fieldItem.objectStringId ?? "unknown_\(fieldItem.sortPosition ?? "0")" }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if fieldItem.mandatory{
@@ -107,6 +109,7 @@ struct FPInputFieldCell: View {
         .onAppear {
             setItemValue()
         }
+        .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     
     func fetchAttributedString() -> AttributedString {
@@ -122,6 +125,7 @@ struct FPInputFieldCell: View {
     private var textNumberAutoPopulateView: some View {
         HStack(spacing: 4) {
             TextField(fieldItem.getUIType() == .AUTO_POPULATE ? fieldItem.value ?? "" : fieldDisplayName, text: $fieldValue)
+                .accessibilityIdentifier(FPFormAccessibilityIdentifiers.fieldValue(a11yFieldKey))
                 .focused($isInputFocused)
                 .withClearButton(text: $fieldValue, isFocused: Binding(get: { self.isInputFocused }, set: { self.isInputFocused = $0 }))
                 .padding(.horizontal, 8)
@@ -169,6 +173,7 @@ struct FPInputFieldCell: View {
     
     private var textAreaInputView: some View {
         TextEditor(text: $fieldValue)
+            .accessibilityIdentifier(FPFormAccessibilityIdentifiers.fieldValue(a11yFieldKey))
             .frame(height: 100)
             .font(.subheadline)
             .focused($isInputFocused)
@@ -203,6 +208,7 @@ struct FPInputFieldCell: View {
                 }
                 onFieldInputChanged?(sectionIndex, fieldIndex, nil, date != nil ? FPUtility.getStringWithTZFormat(date!) : "", date, isSectionDuplicationField )
             }
+            .accessibilityIdentifier(FPFormAccessibilityIdentifiers.fieldTrigger(a11yFieldKey))
             .padding(.horizontal, 8)
             .frame(height: 50)
             .background(
