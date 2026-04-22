@@ -39,6 +39,8 @@ struct FPLabelFieldCell: View {
     @State var title:AttributedString = AttributedString()
     @State var txtAllignment:Alignment = .leading
     
+    private var a11yFieldKey: String { fieldItem.name ?? fieldItem.objectStringId ?? "unknown_\(fieldItem.sortPosition ?? "0")" }
+
     var body: some View {
         SwiftUI.Text(title)
             .padding(10)
@@ -47,6 +49,7 @@ struct FPLabelFieldCell: View {
             .onAppear {
                 fetchLabelConfiguration()
             }
+            .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     
     func fetchLabelConfiguration(){
