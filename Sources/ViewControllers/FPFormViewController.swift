@@ -1765,6 +1765,7 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
         cell?.contentConfiguration = UIHostingConfiguration {
             FPFileAttachmentFieldCell(
                 displayName: sectionItem.displayName ?? "",
+                fieldKey: sectionItem.name ?? sectionItem.objectStringId ?? "",
                 items: (FPFormDataHolder.shared.getFiledFilesArrayForSection(section: self.section)[fileIndexPath] ?? []).map(\.name),
                 isViewOnly: self.isAnalysed) {
                     if !self.isAnalysed{

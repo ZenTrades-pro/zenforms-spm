@@ -3,13 +3,14 @@ internal import SwiftUIFlowLayout
 
 struct FPFileAttachmentFieldCell: View {
     let displayName: String
+    var fieldKey: String = ""
     let items: [String]
     var isViewOnly: Bool = false
-    
+
     var onAttachFileClicked: (() -> Void)?
     var onItemsRemoved: ((Int)-> Void)?
     var onItemsClicked: ((String)-> Void)?
-    
+
     @ViewBuilder
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -17,7 +18,7 @@ struct FPFileAttachmentFieldCell: View {
                 SwiftUI.Text(displayName)
                     .font(.headline)
                     .foregroundStyle(Color("ZT-Black"))
-                
+
                 Spacer()
                 if !isViewOnly{
                     Button(FPLocalizationHelper.localize("lbl_Attach_file")) {
@@ -26,12 +27,14 @@ struct FPFileAttachmentFieldCell: View {
                     .foregroundColor(Color("BT-Primary"))
                     .font(.subheadline)
                     .fontWeight(.medium)
+                    .accessibilityIdentifier(fieldKey.isEmpty ? "" : FPFormAccessibilityIdentifiers.chooseAttachment(fieldKey))
                 }
             }
             attachedFilesView
         }
         .padding(10)
         .background(Color.white)
+        .accessibilityIdentifier(fieldKey.isEmpty ? "" : FPFormAccessibilityIdentifiers.field(fieldKey))
     }
     
     @ViewBuilder
