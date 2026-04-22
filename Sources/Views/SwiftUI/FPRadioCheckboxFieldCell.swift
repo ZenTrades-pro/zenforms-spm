@@ -9,6 +9,17 @@ struct FPRadioCheckboxFieldCell: View {
 
     var onRadioBtnClicked: ((String) -> Void)? = nil
     
+    private var a11yFieldKey: String { fieldItem.name ?? fieldItem.objectStringId ?? "unknown_\(fieldItem.sortPosition ?? "0")" }
+
+    private func a11yOptionKey(for option: FPFieldOption) -> String {
+        // Prefer the stable option.key; fall back to value/label if key is empty.
+        let raw = (option.key?.isEmpty == false ? option.key : nil)
+            ?? option.value
+            ?? option.label
+            ?? ""
+        return FPFormAccessibilityIdentifiers.sanitizeOptionKey(raw)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if fieldItem.mandatory, fieldItem.getUIType() != .AUTO_POPULATE{
@@ -18,7 +29,7 @@ struct FPRadioCheckboxFieldCell: View {
                     .font(.headline)
                     .foregroundColor(Color("ZT-Black"))
             }
-            
+
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(arrOptions.indices, id: \.self) { idx in
                     let option = arrOptions[idx]
@@ -53,10 +64,17 @@ struct FPRadioCheckboxFieldCell: View {
                     }
                     .buttonStyle(.plain)
                     .contentShape(Rectangle())
+                    .accessibilityIdentifier(
+                        FPFormAccessibilityIdentifiers.fieldOption(
+                            a11yFieldKey,
+                            option.key?.isEmpty == false ? (option.key ?? "") : (option.value ?? option.label ?? "")
+                        )
+                    )
                 }
             }
         }
         .padding(10)
+        .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     
     func fetchRadioImageForRow(isSelected: Bool) -> String{
