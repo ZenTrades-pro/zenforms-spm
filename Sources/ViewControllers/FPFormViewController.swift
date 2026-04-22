@@ -2120,6 +2120,15 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
 
 extension FPFormViewController  {
     func addAttachmentTouched(sender:UIView) {
+        // UI test hook — mirror the pattern used across the host app
+        // (Notes, Equipment, Deficiency, Billing): when
+        // UI_TEST_ADD_ATTACHMENT_MODE=mock_file is set, skip the picker and
+        // inject a programmatically-generated JPEG directly. Production builds
+        // never see this path because the env var is only set by XCUITest.
+        if attachMockFileIfUITesting() {
+            return
+        }
+
         let actionOptions = UIAlertController(title:FPLocalizationHelper.localize("lbl_attachment"), message: nil, preferredStyle: .actionSheet)
         let libraryAction = UIAlertAction(title: FPLocalizationHelper.localize("lbl_Library"), style: .default) { action in
             self.checkPermissionAndShowPhotoLibrary()
@@ -2160,7 +2169,53 @@ extension FPFormViewController  {
         actionOptions.popoverPresentationController?.sourceView = sender
         self.navigationController?.present(actionOptions, animated: true, completion: nil)
     }
-    
+
+    /// If running under XCUITest with `UI_TEST_ADD_ATTACHMENT_MODE=mock_file`,
+    /// generates a 120×120 JPEG, saves it via the standard SSMedia/FPFormDataHolder
+    /// path, and returns `true` to signal the caller should skip the picker flow.
+    /// Matches the app-side pattern used by Notes/Equipment/Deficiency/Billing.
+    private func attachMockFileIfUITesting() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+        guard env["UI_TEST"] == "true" || ProcessInfo.processInfo.arguments.contains("--uitesting"),
+              env["UI_TEST_ADD_ATTACHMENT_MODE"] == "mock_file",
+              let index = attachmentIndex else {
+            return false
+        }
+
+        let size = CGSize(width: 120, height: 120)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 20, y: 20, width: 80, height: 80))
+        }
+        guard let data = image.jpegData(compressionQuality: 0.85) else { return false }
+
+        do {
+            let documentDirectory = try fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            let timeStamp = Int(Date().timeIntervalSince1970)
+            let fileURL = documentDirectory.appendingPathComponent("fp_uitest_\(timeStamp).jpg")
+            try data.write(to: fileURL, options: .atomic)
+
+            let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection: index.section, atIndex: index.row)
+            let media = SSMedia(name: fileURL.lastPathComponent,
+                                mimeType: fileURL.fileMimeType(),
+                                filePath: fileURL.path,
+                                templateId: templateId,
+                                moduleType: .forms)
+            FPFormDataHolder.shared.addFileAt(index: index, withMedia: media)
+            FPFormDataHolder.shared.updateRowWith(value: fileURL.path, inSection: self.section, atIndex: index.row)
+            hasDataChanges = true
+            formTableView.reloadData()
+            print("🧪 [UI_TEST] FPForm attached mock file: \(fileURL.lastPathComponent)")
+            return true
+        } catch {
+            print("🧪 [UI_TEST] FPForm mock attachment failed: \(error)")
+            return false
+        }
+    }
+
     func checkPermissionAndShowCamera() {
         let status:AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
         if status == .authorized {
