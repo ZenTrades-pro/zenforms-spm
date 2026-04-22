@@ -295,6 +295,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         formTableView.dataSource = self
         formTableView.rowHeight = UITableView.automaticDimension
         formTableView.estimatedRowHeight = 200
+        formTableView.accessibilityIdentifier = FPFormAccessibilityIdentifiers.fieldsTable
     }
     
     override func viewDidLoad() {
@@ -514,11 +515,13 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
 
         if self.customForm?.isAnalysed == false, isFromHistory == false{
             barSaveButton = UIBarButtonItem(title:FPLocalizationHelper.localize("SAVE"), style:.plain, target: self, action: #selector(saveButtonAction))
+            barSaveButton?.accessibilityIdentifier = FPFormAccessibilityIdentifiers.saveButton
             self.navigationItem.rightBarButtonItem = isSaveRefreshing ? self.refreshActivityBarButton! : barSaveButton!
         }else{
             self.navigationItem.rightBarButtonItem = nil
         }
         let leftBarButton = UIBarButtonItem(title: FPLocalizationHelper.localize("Cancel"), style: .plain, target: self, action: #selector(cancelButtonAction))
+        leftBarButton.accessibilityIdentifier = FPFormAccessibilityIdentifiers.cancelButton
         self.navigationItem.leftBarButtonItem = leftBarButton
         
         if isSaveRefreshing{
