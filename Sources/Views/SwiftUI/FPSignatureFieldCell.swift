@@ -62,6 +62,7 @@ struct FPSignatureFieldCell: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     

@@ -34,6 +34,7 @@ struct FPFileAttachmentFieldCell: View {
         }
         .padding(10)
         .background(Color.white)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(fieldKey.isEmpty ? "" : FPFormAccessibilityIdentifiers.field(fieldKey))
     }
     

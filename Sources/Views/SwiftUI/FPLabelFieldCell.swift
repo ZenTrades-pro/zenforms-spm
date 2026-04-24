@@ -49,6 +49,7 @@ struct FPLabelFieldCell: View {
             .onAppear {
                 fetchLabelConfiguration()
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     

@@ -109,6 +109,11 @@ struct FPInputFieldCell: View {
         .onAppear {
             setItemValue()
         }
+        // Keep child accessibility elements (TextField, DatePicker trigger, etc.)
+        // as distinct so their _Value / _Trigger identifiers survive SwiftUI's
+        // default "combine" behavior. Without this, the container's identifier
+        // overrides the inner TextField's identifier at runtime.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     

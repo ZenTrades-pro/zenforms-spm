@@ -38,6 +38,7 @@ struct FPDeficiencySegmentCell: View {
                 segmentOptions = getSegmentOptions()
                 showCustomReasonOptions = fieldItem.openDeficencySelectedOption(value: reasonsComponent?.value ?? "")
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
         }
     }

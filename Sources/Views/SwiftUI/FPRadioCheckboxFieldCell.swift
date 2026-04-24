@@ -74,6 +74,7 @@ struct FPRadioCheckboxFieldCell: View {
             }
         }
         .padding(10)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
     }
     
