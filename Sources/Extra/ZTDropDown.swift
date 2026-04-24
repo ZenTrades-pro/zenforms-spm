@@ -134,6 +134,11 @@ public class ZTDropDown: UITextField {
         let size = frame.height
         let arrowView = UIView(frame: CGRect(x: 0.0, y: 0.0, width: size, height: size))
         let arrowContainerView = UIView(frame: arrowView.frame)
+        // Expose the arrow-tap region as an accessibility element so XCUITest
+        // can target the options-only expansion path (tapping the textfield
+        // itself activates the search textfield + keyboard).
+        arrowView.isAccessibilityElement = true
+        arrowView.accessibilityTraits = .button
         if semanticContentAttribute == .forceRightToLeft {
             leftView = arrowView
             leftViewMode = .always
@@ -172,6 +177,19 @@ public class ZTDropDown: UITextField {
     
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    /// Sets the accessibility identifier on the right-edge arrow view so
+    /// XCUITest can tap the options-only expansion path. Host cells should
+    /// call this after configuration, passing
+    /// `FPFormAccessibilityIdentifiers.fieldTriggerArrow(fieldKey)`.
+    public func setArrowAccessibilityIdentifier(_ identifier: String) {
+        // rightView for LTR, leftView for RTL — whichever holds the arrow.
+        if semanticContentAttribute == .forceRightToLeft {
+            leftView?.accessibilityIdentifier = identifier
+        } else {
+            rightView?.accessibilityIdentifier = identifier
+        }
     }
     
     fileprivate func addGesture() {

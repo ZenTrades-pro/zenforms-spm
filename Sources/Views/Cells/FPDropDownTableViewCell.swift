@@ -66,6 +66,12 @@ class FPDropDownTableViewCell: UITableViewCell {
         let fieldKey = item.name ?? item.objectStringId ?? "unknown_\(item.sortPosition ?? "0")"
         self.accessibilityIdentifier = FPFormAccessibilityIdentifiers.field(fieldKey)
         self.valueDropdownField.accessibilityIdentifier = FPFormAccessibilityIdentifiers.fieldTrigger(fieldKey)
+        // Tag the right-edge arrow separately. Tapping the trigger field itself
+        // activates the built-in search textfield + keyboard; tapping the arrow
+        // shows the options-only list that XCUITest needs.
+        self.valueDropdownField.setArrowAccessibilityIdentifier(
+            FPFormAccessibilityIdentifiers.fieldTriggerArrow(fieldKey)
+        )
     }
 
     private func setItemValue(_ value: String?) {

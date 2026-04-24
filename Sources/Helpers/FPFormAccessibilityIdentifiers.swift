@@ -25,6 +25,9 @@ public enum FPFormAccessibilityIdentifiers {
     public static func field(_ key: String) -> String            { "FPForm_Field_\(key)" }
     public static func fieldValue(_ key: String) -> String       { "FPForm_Field_\(key)_Value" }
     public static func fieldTrigger(_ key: String) -> String     { "FPForm_Field_\(key)_Trigger" }
+    /// Right-edge arrow on a ZTDropDown. Tapping this expands the options
+    /// list without activating the built-in search textfield.
+    public static func fieldTriggerArrow(_ key: String) -> String { "FPForm_Field_\(key)_TriggerArrow" }
     public static func fieldOption(_ key: String, _ option: String) -> String {
         "FPForm_Field_\(key)_Option_\(sanitizeOptionKey(option))"
     }
