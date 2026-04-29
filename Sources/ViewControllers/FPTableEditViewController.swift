@@ -143,9 +143,14 @@ class FPTableEditViewController: UIViewController {
         txtRowCount.text = "\(rowCount)"
         txtRowCount.inputAccessoryView = self.accessoryToolbar
         stkOptions.isHidden = true
-        
+
+        // XCUITest hooks for the table-edit screen
+        btnAddMultipleRows.accessibilityIdentifier = FPFormAccessibilityIdentifiers.tableEditAddRowButton
+        collectionView.accessibilityIdentifier = FPFormAccessibilityIdentifiers.tableEditFieldsTable
+
         var arrBtns = [UIBarButtonItem]()
         let saveButton = UIBarButtonItem(title:FPLocalizationHelper.localize("SAVE"), style:.plain, target: self, action: #selector(saveButtonAction))
+        saveButton.accessibilityIdentifier = FPFormAccessibilityIdentifiers.tableEditSaveButton
         let settingsButton = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), style: .plain, target: self, action: #selector(settingsButtonAction))
         if !self.isAnalysed && !self.isFromHistory {
             arrBtns.append(saveButton)

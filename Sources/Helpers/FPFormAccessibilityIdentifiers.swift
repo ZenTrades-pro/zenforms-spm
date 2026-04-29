@@ -41,6 +41,9 @@ public enum FPFormAccessibilityIdentifiers {
     }
     public static let tableEditFieldsTable = "FPForm_TableEdit_FieldsTable"
     public static let tableEditSaveButton  = "FPForm_TableEdit_SaveButton"
+    /// Inner "Add Row" button on the table-edit screen (FPTableEditViewController).
+    /// Distinct from the form-cell's _AddRow which opens the table-edit screen.
+    public static let tableEditAddRowButton = "FPForm_TableEdit_AddRowButton"
 
     // MARK: - Edit-row sub-screen
 
