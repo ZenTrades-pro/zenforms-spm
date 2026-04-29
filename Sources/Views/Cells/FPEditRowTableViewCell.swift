@@ -201,7 +201,7 @@ private extension FPEditRowTableViewCell {
         self.tblDropdownField.isHidden = true
         self.tagListView?.isHidden = true
         self.stackViewInput?.isHidden = false
-        
+
         inputMode = resolveMode(column)
 
         switch inputMode {
@@ -215,6 +215,24 @@ private extension FPEditRowTableViewCell {
         default:
             configureTextInput(column)
         }
+
+        // Accessibility identifiers for XCUITest. The column key is the same
+        // string the test passes in TestData JSON as the cell input fieldKey
+        // (e.g., "Text22", "Number", "DAte 1"). Mirrors the convention used
+        // by top-level form cells.
+        applyAccessibilityIdentifiers(for: column)
+    }
+
+    private func applyAccessibilityIdentifiers(for column: ColumnData) {
+        let key = column.key
+        self.accessibilityIdentifier = FPFormAccessibilityIdentifiers.field(key)
+        self.tblTextField.accessibilityIdentifier = FPFormAccessibilityIdentifiers.fieldValue(key)
+        self.tblTextView.accessibilityIdentifier = FPFormAccessibilityIdentifiers.fieldValue(key)
+        self.tblDropdownField.accessibilityIdentifier = FPFormAccessibilityIdentifiers.fieldTrigger(key)
+        self.tblDropdownField.setArrowAccessibilityIdentifier(
+            FPFormAccessibilityIdentifiers.fieldTriggerArrow(key)
+        )
+        self.btnAddAttachment.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chooseAttachment(key)
     }
     
     private func configureDropdown(_ column: ColumnData) {

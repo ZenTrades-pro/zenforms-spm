@@ -98,7 +98,11 @@ class FPEditRowViewController: UIViewController, UINavigationControllerDelegate 
    
     
     func setupNavBar() {
-        self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: FPLocalizationHelper.localize("Done"), style: .plain, target: self, action: #selector(saveButtonAction))
+        let doneItem = UIBarButtonItem(title: FPLocalizationHelper.localize("Done"), style: .plain, target: self, action: #selector(saveButtonAction))
+        // Same identifier the test's FPFormTablePage looks for after filling
+        // a row's cells. The row-edit screen uses "Done" as the visible label.
+        doneItem.accessibilityIdentifier = FPFormAccessibilityIdentifiers.tableEditSaveButton
+        self.navigationItem.rightBarButtonItem = doneItem
         self.navigationItem.leftBarButtonItem = nil
     }
     
