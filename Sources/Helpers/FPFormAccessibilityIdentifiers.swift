@@ -75,7 +75,31 @@ public enum FPFormAccessibilityIdentifiers {
     // MARK: - Chart sub-screen
 
     public static func configureChart(_ key: String) -> String   { "FPForm_Field_\(key)_ConfigureChart" }
+
+    // FPChartViewController — top-level chart screen
+    public static let chartSettingsButton       = "FPForm_Chart_SettingsButton"
+    public static let chartAddDatasetButton     = "FPForm_Chart_AddDatasetButton"
     public static let chartSaveButton           = "FPForm_Chart_SaveButton"
+    public static let chartDatasetCollection    = "FPForm_Chart_DatasetCollection"
+    /// Cell within `collDatasets`. section=0 is the header row; section>=1 are
+    /// dataset rows. row=0 color, row=1 delete, row=2 dataset name, row>=3 are
+    /// per-x-label numeric values.
+    public static func chartDatasetCell(section: Int, row: Int) -> String {
+        "FPForm_Chart_Dataset_s\(section)_r\(row)"
+    }
+
+    // ConfigureChartViewController — settings sheet
+    public static let chartConfigTitleField     = "FPForm_ChartConfig_TitleField"
+    public static let chartConfigXAxisField     = "FPForm_ChartConfig_XAxisField"
+    public static let chartConfigYAxisField     = "FPForm_ChartConfig_YAxisField"
+    public static let chartConfigAddLabelButton = "FPForm_ChartConfig_AddLabelButton"
+    public static let chartConfigDoneButton     = "FPForm_ChartConfig_DoneButton"
+    public static let chartConfigCancelButton   = "FPForm_ChartConfig_CancelButton"
+    public static func chartConfigLabelRow(index: Int) -> String {
+        "FPForm_ChartConfig_LabelRow_\(index)"
+    }
+
+    // Legacy / unused — retained for backwards-compatibility with existing call sites.
     public static let chartDatasetTrigger       = "FPForm_Chart_DatasetTrigger"
     public static let chartColorPickerEntry     = "FPForm_Chart_ColorPickerEntry"
     public static func chartColorSwatch(_ hex: String) -> String {

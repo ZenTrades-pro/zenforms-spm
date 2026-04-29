@@ -75,15 +75,39 @@ class FPChartViewController: UIViewController {
         setupCollectionview()
         setBarButtons()
         drawCharts()
+        applyAccessibilityIdentifiers()
     }
-    
+
     //MARK: SetUps
     func setBarButtons(){
         self.navigationItem.title = cloneItem.displayName ?? ""
         if !self.isAnalysed && !self.isFromHistory {
             let saveBtn = UIBarButtonItem(title:FPLocalizationHelper.localize("SAVE"), style:.plain, target: self, action: #selector(saveButtonAction))
+            saveBtn.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chartSaveButton
             self.navigationItem.rightBarButtonItems = [saveBtn]
         }
+    }
+
+    /// Tags Settings + Add Dataset buttons by their action selectors. The XIB
+    /// connects them via @IBAction only (no @IBOutlet) so we discover them at
+    /// runtime by walking the view hierarchy.
+    private func applyAccessibilityIdentifiers() {
+        collDatasets.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chartDatasetCollection
+        for button in collectAllButtons(in: self.view) {
+            guard let actions = button.actions(forTarget: self, forControlEvent: .touchUpInside) else { continue }
+            if actions.contains("btnChartSettigsClicked:") {
+                button.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chartSettingsButton
+            } else if actions.contains("addDatasetClicked:") {
+                button.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chartAddDatasetButton
+            }
+        }
+    }
+
+    private func collectAllButtons(in view: UIView) -> [UIButton] {
+        var buttons = [UIButton]()
+        if let btn = view as? UIButton { buttons.append(btn) }
+        for sub in view.subviews { buttons.append(contentsOf: collectAllButtons(in: sub)) }
+        return buttons
     }
     
     func setupCollectionview(){

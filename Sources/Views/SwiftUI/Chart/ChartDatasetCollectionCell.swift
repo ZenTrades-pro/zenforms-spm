@@ -47,6 +47,12 @@ struct ChartDatasetCollectionCell: View {
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.center)
                     .keyboardType(keyboardType)
+                    .accessibilityIdentifier(
+                        FPFormAccessibilityIdentifiers.chartDatasetCell(
+                            section: cellIndxPath.section,
+                            row: cellIndxPath.row
+                        )
+                    )
                     .onChange(of: strDatasetValue) { newValue in
                         if keyboardType == .decimalPad{
                             strDatasetValue =  newValue.filter { "0123456789.".contains($0) }

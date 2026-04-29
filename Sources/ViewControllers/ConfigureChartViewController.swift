@@ -53,6 +53,32 @@ class ConfigureChartViewController: UIViewController {
         setBarButtons()
         tblLabels.dataSource = self
         tblLabels.register(UITableViewCell.self, forCellReuseIdentifier: "ChartLabelRowView")
+        applyAccessibilityIdentifiers()
+    }
+
+    /// Tags textfields + nav buttons + the Add-Label button. Add-Label is an
+    /// IBAction-only connection so we discover it at runtime by walking the
+    /// view hierarchy and matching the action selector.
+    private func applyAccessibilityIdentifiers() {
+        lblChartTitle.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chartConfigTitleField
+        lblXAxis.accessibilityIdentifier      = FPFormAccessibilityIdentifiers.chartConfigXAxisField
+        lblYAxis.accessibilityIdentifier      = FPFormAccessibilityIdentifiers.chartConfigYAxisField
+        cancelBarButton?.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chartConfigCancelButton
+        doneButton?.accessibilityIdentifier      = FPFormAccessibilityIdentifiers.chartConfigDoneButton
+
+        for button in collectAllButtons(in: self.view) {
+            guard let actions = button.actions(forTarget: self, forControlEvent: .touchUpInside) else { continue }
+            if actions.contains("addLableClicked:") {
+                button.accessibilityIdentifier = FPFormAccessibilityIdentifiers.chartConfigAddLabelButton
+            }
+        }
+    }
+
+    private func collectAllButtons(in view: UIView) -> [UIButton] {
+        var buttons = [UIButton]()
+        if let btn = view as? UIButton { buttons.append(btn) }
+        for sub in view.subviews { buttons.append(contentsOf: collectAllButtons(in: sub)) }
+        return buttons
     }
     
     
@@ -189,7 +215,11 @@ extension ConfigureChartViewController: UITableViewDataSource {
         cell?.backgroundColor = .clear
         cell?.selectionStyle = .none
         cell?.contentConfiguration = UIHostingConfiguration {
-            ChartLabelRowView(strLbl: self.arrXLablels[safe:indexPath.row] ?? "", removeAlpha: self.arrXLablels.count > 2 ? 1.0 : 0.5) {
+            ChartLabelRowView(
+                strLbl: self.arrXLablels[safe:indexPath.row] ?? "",
+                removeAlpha: self.arrXLablels.count > 2 ? 1.0 : 0.5,
+                rowIndex: indexPath.row
+            ) {
                 self.onLblRemoveTapedAt(indexPath)
             } onLblChanged: { newlbl in
                 self.arrXLablels[indexPath.row] = newlbl

@@ -3,9 +3,13 @@
 import SwiftUI
 
 struct ChartLabelRowView: View {
-    
+
     @State var strLbl: String
     var removeAlpha: Double = 1.0
+    /// Row index within ConfigureChartViewController.tblLabels, used to scope
+    /// the TextField's accessibilityIdentifier so XCUITest can target each
+    /// label row deterministically. -1 means "unindexed" (legacy callers).
+    var rowIndex: Int = -1
     var onRemove: () -> Void
     var onLblChanged:((String) -> Void)? = nil
     var onKeyboardHiddenShown:((String) -> Void)? = nil
@@ -26,6 +30,11 @@ struct ChartLabelRowView: View {
                 strLbl =  newValue.filter { "0123456789.".contains($0) }
                 onLblChanged?(strLbl)
             }
+            .accessibilityIdentifier(
+                rowIndex >= 0
+                    ? FPFormAccessibilityIdentifiers.chartConfigLabelRow(index: rowIndex)
+                    : ""
+            )
             Button(action: onRemove) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 24))
