@@ -438,33 +438,37 @@ extension FPUtility {
     class func showMessage(_ message:String, forDelay delay:Double) {
         let window = UIApplication.shared.windows.first ?? UIWindow()
         let hud = MBProgressHUD.showAdded(to: window, animated:true)
+        hud.accessibilityIdentifier = "App_GlobalLoader"
         hud.label.text = message
         hud.backgroundView.color = UIColor.green
         hud.detailsLabel.text = FPLocalizationHelper.localize("please_wait")
         hud.hide(animated: true, afterDelay:delay)
     }
-    
+
     class func showHUDWithSaveMessage() -> MBProgressHUD {
         let window = UIApplication.shared.windows.first ?? UIWindow()
         let hud = MBProgressHUD.showAdded(to: window, animated:true)
+        hud.accessibilityIdentifier = "App_GlobalLoader"
         hud.label.text = FPLocalizationHelper.localize("Saving")
         hud.detailsLabel.text =  FPLocalizationHelper.localize("please_wait")
         hud.removeFromSuperViewOnHide = true
         return hud
     }
-    
+
     class func showHUDWithDeleteMessage() -> MBProgressHUD {
         let window = UIApplication.shared.windows.first ?? UIWindow()
         let hud = MBProgressHUD.showAdded(to: window, animated:true)
+        hud.accessibilityIdentifier = "App_GlobalLoader"
         hud.label.text = FPLocalizationHelper.localize("Deleting")
         hud.detailsLabel.text =  FPLocalizationHelper.localize("please_wait")
         hud.removeFromSuperViewOnHide = true
         return hud
     }
-    
+
     class func showHUDWithSyncingMessage() -> MBProgressHUD {
         let window = UIApplication.shared.windows.first ?? UIWindow()
         let hud = MBProgressHUD.showAdded(to: window, animated:true)
+        hud.accessibilityIdentifier = "App_GlobalLoader"
         hud.label.text = FPLocalizationHelper.localize("Syncing")
         hud.detailsLabel.text =  FPLocalizationHelper.localize("please_wait")
         hud.removeFromSuperViewOnHide = true
@@ -474,14 +478,16 @@ extension FPUtility {
     class func showHUDWithLoadingMessage() {
         let window = UIApplication.shared.windows.first ?? UIWindow()
         let hud = MBProgressHUD.showAdded(to: window, animated:true)
+        hud.accessibilityIdentifier = "App_GlobalLoader"
         hud.label.text = FPLocalizationHelper.localize("Loading")
         hud.detailsLabel.text =  FPLocalizationHelper.localize("please_wait")
         hud.removeFromSuperViewOnHide = true
     }
-    
+
     class func showHUDWithMessage(_ message:String, detailText:String?) -> MBProgressHUD {
         let window = UIApplication.shared.windows.first ?? UIWindow()
         let hud = MBProgressHUD.showAdded(to: window, animated:true)
+        hud.accessibilityIdentifier = "App_GlobalLoader"
         hud.label.text = message
         hud.detailsLabel.text = detailText
         hud.removeFromSuperViewOnHide = true
