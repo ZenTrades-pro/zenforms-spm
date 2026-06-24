@@ -29,6 +29,12 @@ final class FPQueAnsCollectionViewModel: NSObject {
     var pickerView: UIPickerView?
     var widthQuesColumn = WIDTH_QUES_COLUMN
 
+    /// When non-nil, only these indices into `getTableComponent()?.rows` are shown as data rows.
+    var textSearchVisibleRowIndices: [Int]?
+
+    /// Maximum number of rows to display in preview mode (0 means unlimited)
+    var maxPreviewRows: Int = 0
+
     var accessoryToolbar: UIToolbar {
         get {
             let toolbarFrame = CGRect(x: 0, y: 0, width: SCREEN_WIDTH_S, height: 44)
@@ -57,7 +63,28 @@ extension FPQueAnsCollectionViewModel: UICollectionViewDataSource {
     // i.e. rows
     func numberOfSections(in collectionView: UICollectionView) -> Int {
         let tableComponent = dataSource?.getTableComponent()
-        return (tableComponent?.rows?.count ?? 0 > 0 ? tableComponent!.rows!.count : 0)+1 // +1 headers
+        let baseCount = tableComponent?.rows?.count ?? 0
+        var dataRows = textSearchVisibleRowIndices?.count ?? baseCount
+
+        // Apply maxPreviewRows limit if set (> 0)
+        if maxPreviewRows > 0 && dataRows > maxPreviewRows {
+            dataRows = maxPreviewRows
+        }
+
+        return (baseCount > 0 ? dataRows : 0) + 1
+    }
+
+    private func resolvedDataRowIndex(forSection section: Int) -> Int? {
+        guard section >= 1 else { return nil }
+        if let map = textSearchVisibleRowIndices {
+            let i = section - 1
+            guard i >= 0, i < map.count else { return nil }
+            return map[i]
+        }
+        let rc = dataSource?.getTableComponent()?.rows?.count ?? 0
+        let r = section - 1
+        guard r >= 0, r < rc else { return nil }
+        return r
     }
     
     // i.e. number of columns
@@ -102,7 +129,8 @@ extension FPQueAnsCollectionViewModel: UICollectionViewDataSource {
             
             // Inner-content
         default:
-            let columns = tableComponent?.rows?[indexPath.section-1].columns.filter({$0.getUIType() != .HIDDEN})
+            guard let rowIdx = resolvedDataRowIndex(forSection: indexPath.section) else { break }
+            let columns = tableComponent?.rows?[rowIdx].columns.filter({$0.getUIType() != .HIDDEN})
             if let column = columns?[indexPath.row-1]{
                 dataSource?.configure(cell, with: cellContent,column:column,indexPath:indexPath, isHideMore: isHideMore, isHideCHeckBoxHeader: isHideCHeckBoxHeader)
                 return cell

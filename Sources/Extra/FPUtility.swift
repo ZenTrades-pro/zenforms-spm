@@ -49,6 +49,13 @@ class FPUtility : NSObject{
         
     }
     
+    class func nanoID(size: Int = 12) -> String {
+        let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        var bytes = [UInt8](repeating: 0, count: size)
+        _ = SecRandomCopyBytes(kSecRandomDefault, size, &bytes)
+        return String(bytes.map { chars[chars.index(chars.startIndex, offsetBy: Int($0) % chars.count)] })
+    }
+    
     class func make(_ systemName: String, color: UIColor = .systemBlue) -> UIImage? {
         let config = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
 
@@ -350,6 +357,30 @@ extension FPUtility {
             
             alert.addAction(cancel)
         }
+        alert.applyLegacyActionSheetStyle()
+        self.topViewController()?.present(alert, animated:true, completion:alertPresentCompletion)
+        return alert
+    }
+    
+    class func showAlertController1(title:String?, andMessage detail:String?, completion alertPresentCompletion: (()->Void)?, withPositiveAction positiveButton:String?, style positiveButtonStyle:UIAlertAction.Style, andHandler positiveHandler: ((UIAlertAction?)->Void)?, withNegativeAction negativeButton:String?, style negativeButtonStyle:UIAlertAction.Style, andHandler negativeHandler: ((UIAlertAction?)->Void)?) -> UIAlertController {
+        let alert = UIAlertController(title: title, message:detail, preferredStyle:.alert)
+        
+
+        if let negativeButton = negativeButton{
+            let cancel = UIAlertAction(title: negativeButton,
+                                       style:negativeButtonStyle,
+                                       handler:negativeHandler)
+            
+            alert.addAction(cancel)
+        }
+        
+        if let positiveButton = positiveButton{
+            let ok = UIAlertAction(title: positiveButton,
+                                   style:positiveButtonStyle,
+                                   handler:positiveHandler)
+            alert.addAction(ok)
+        }
+        
         alert.applyLegacyActionSheetStyle()
         self.topViewController()?.present(alert, animated:true, completion:alertPresentCompletion)
         return alert

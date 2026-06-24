@@ -17,6 +17,19 @@
 "lbl_Select_Section" = "Select Section";
 "lbl_Section" = "Section:";
 "lbl_Row" = "Current Row:";
+"lbl_Selected_Rows" = "Selected Rows:";
+"lbl_Bulk_Edit" = "Bulk Edit Mode";
+"lbl_Continue" = "Continue";
+"msg_bulk_edit_row_summary" = "%d Rows Selected : %@";
+"msg_bulk_edit_row_summary_prefix" = "%d Rows Selected : ";
+"lbl_Bulk_edit_info_alert_title" = "How Toggles Work";
+"lbl_Bulk_edit_info_a11y" = "How toggles work in bulk edit";
+"lbl_Ok" = "Ok";
+"msg_bulk_edit_confirm_detail" = "You can now update several rows at the same time to save repeated work.\n\nEach column has a toggle switch. When it's turned on, any value you enter applies to every row you selected. If it's off, nothing will change for that column.";
+"msg_bulk_edit_toggle_help_detail" = "This form shows data from your first selected row. Use the switches to control which fields are updated:\n\n• Switch ON: Changes apply to all selected rows.\n\n• Switch OFF: This field will not be changed for any row.\n\n• Attachment editing is not available in bulk edit mode.\n\nTip: Turn switches off for fields you want to keep exactly as they are.";
+"lbl_Apply_column_to_all_rows" = "On: copy this field to every selected row when you finish";
+"lbl_Apply_column_to_all_rows_hint" = "When on, saving applies this field’s value to every selected row. When off, this field is not changed on any row.";
+"lbl_Edit_Row" = "Edit Row";
 "lbl_Clear" = "Clear";
 "lbl_Selet_color" = "Selet a color";
 "lbl_Black" = "Black";
@@ -96,6 +109,16 @@
 "msg_duplicate_selected_rows" = "Do you want to duplicate selected row(s)?";
 "msg_delete_selected_rows" = "Do you want to delete selected row(s)?";
 "msg_no_data" = "No data found.";
+"msg_table_search_no_results" = "No results found.";
+"lbl_table_search_placeholder" = "Search";
+"lbl_table_search_columns" = "Search columns";
+"lbl_table_search_all_columns" = "All columns";
+"lbl_case_sensitive_search" = "Case sensitive search";
+"msg_table_search_scope_active_a11y" = "Searching %1$d of %2$d columns.";
+"msg_table_search_scope_all_a11y" = "Searching all columns.";
+"lbl_table_search_bar_a11y" = "Search table";
+"lbl_table_search_filter_hint" = "Opens a list to choose which columns are included in search.";
+"msg_select_at_least_one_column" = "Please select at least one column.";
 "msg_duplicate_row" = "Do you want to duplicate row %@?";
 "msg_delete_row" = "Do you want to delete row %@?";
 "msg_asset_already_linked_row" = "An asset is already linked to selected row.\nDo you want to delete existing and link new asset on same row";
@@ -167,4 +190,7 @@
 "lbl_After_Original_Row" = "After original row";
 "msg_SectionCreateConfirmation" = "This newly added section cannot be removed later. Do you want to proceed?";
 "lbl_Proceed" = "Proceed";
-
+"lbl_Apply_all_columns" = "Apply to all columns";
+"lbl_Toggle_all_columns" = "Toggle all columns on or off";
+"lbl_Toggle_all_columns_hint" = "When on, all column toggles are turned on. When off, all column toggles are turned off.";
+"lbl_showing_rows_format" = "Showing {shown} of {total} rows";
