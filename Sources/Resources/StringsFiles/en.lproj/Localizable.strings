@@ -194,3 +194,9 @@
 "lbl_Toggle_all_columns" = "Toggle all columns on or off";
 "lbl_Toggle_all_columns_hint" = "When on, all column toggles are turned on. When off, all column toggles are turned off.";
 "lbl_showing_rows_format" = "Showing {shown} of {total} rows";
+"msg_restore_unsaved_changes" = "You have unsaved changes from a previous session. Would you like to restore them?";
+"Restore" = "Restore";
+"Discard" = "Discard";
+"msg_table_autosave_hint" = "Auto-save is on. If the app closes unexpectedly while filling this table, return here to restore your data.";
+
+"msg_section_media_limit_reached" = "You have reached the maximum media limit of %d files for the '%@' section.";

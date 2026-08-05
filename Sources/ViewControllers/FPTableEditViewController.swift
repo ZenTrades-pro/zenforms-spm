@@ -72,6 +72,9 @@ class FPTableEditViewController: UIViewController {
     var sortFilterColumn:Columns?
     var isSortFilterApplied:Bool = false
     var zenFormsDelegate: ZenFormsDelegate?
+    private var fp_autoSaveTimer: Timer?
+    private var fp_hasFirstChangeSaved = false
+    private var fp_sessionInitialSnapshot: String = ""
 
     
     var arrAppliedFilters = [SortFilter]()
@@ -152,6 +155,12 @@ class FPTableEditViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        zenFormsDelegate?.mixpanelEvent(eventName: "TABLE_SCREEN_VIEWED", properties: nil)
+        if let vals = tableComponent?.getValuesObject() {
+            fp_sessionInitialSnapshot = fp_normalizeJsonForComparison(vals.getJson())
+        }
+        fp_setupAutoSave()
+        fp_checkAndRecoverDraft()
         rowCount = 1
         txtRowCount.text = "\(rowCount)"
         txtRowCount.inputAccessoryView = self.accessoryToolbar
@@ -209,6 +218,11 @@ class FPTableEditViewController: UIViewController {
         self.view.layoutIfNeeded()
     }
     
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        fp_showAutoSaveHintIfNeeded()
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         self.registerAssetObservers()
@@ -218,9 +232,10 @@ class FPTableEditViewController: UIViewController {
         IQKeyboardToolbarManager.shared.toolbarConfiguration.previousBarButtonConfiguration = IQBarButtonItemConfiguration(image: UIImage(named: "ic_left_arrow", in: ZenFormsBundle.bundle, compatibleWith: nil) ?? UIImage())
         IQKeyboardToolbarManager.shared.toolbarConfiguration.nextBarButtonConfiguration = IQBarButtonItemConfiguration(image: UIImage(named: "ic_right_arrow", in: ZenFormsBundle.bundle, compatibleWith: nil) ?? UIImage())
     }
-    
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        fp_stopAutoSave()
         NotificationCenter.default.removeObserver(self)
         IQKeyboardManager.shared.isEnabled = false
         IQKeyboardToolbarManager.shared.isEnabled = false
@@ -241,6 +256,15 @@ class FPTableEditViewController: UIViewController {
     @objc private func fpHandleMemoryWarning() {
         fpTableSearchDebounceWorkItem?.cancel()
         fpTableSearchDebounceWorkItem = nil
+
+        // Save draft immediately before the OS potentially kills the process
+        fp_autoSave()
+
+        if !isSortFilterApplied {
+            arrSelectedRows.removeAll()
+            arrSelectedIndexes.removeAll()
+        }
+
         collectionView?.collectionViewLayout.invalidateLayout()
     }
 
@@ -272,8 +296,13 @@ class FPTableEditViewController: UIViewController {
         }
     }
     
+
+    
     @objc func saveButtonAction(){
         view.endEditing(true)
+        zenFormsDelegate?.mixpanelEvent(eventName: "TABLE_SAVE_CLICKED", properties: nil)
+        fp_performAutoSave()
+        fp_stopAutoSave()
         DispatchQueue.main.asyncAfter(deadline: .now()+1, execute: {
             if let tableComponent = self.tableComponent,let index = self.tableIndexPath{
                 FPFormDataHolder.shared.addTableComponentAt(index: index, component: tableComponent)
@@ -296,20 +325,53 @@ class FPTableEditViewController: UIViewController {
                 FPFormDataHolder.shared.arrLinkingDB = []
                 FPFormDataHolder.shared.arrLinkingDB.append(contentsOf: arrLocalLinkings)
             }
-            self.navigationController?.popViewController(animated: false)
             
+            self.navigationController?.popViewController(animated: false)
         })
     }
     
     @objc func cancelButtonClicked() {
+        fp_stopAutoSave()
         view.endEditing(true)
-        if self.isAssetEnabled, let isAssetTable = self.tableComponent?.tableOptions?.isAssetTable, isAssetTable{
-            let otherFieldTableSavedLinkings = FPFormDataHolder.shared.arrLinkingDB.filter { $0.fieldTemplateId != self.fieldDetails?.templateId || $0.isTableSaved == true}
+        zenFormsDelegate?.mixpanelEvent(eventName: "TABLE_CANCEL_CLICKED", properties: nil)
+        let currentValues = tableComponent?.getValuesObject()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            var hasChanges = false
+            if let vals = currentValues {
+                hasChanges = self.fp_normalizeJsonForComparison(vals.getJson()) != self.fp_sessionInitialSnapshot
+            }
+            DispatchQueue.main.async {
+                if hasChanges {
+                    _ = FPUtility.showAlertController(
+                        title: FPLocalizationHelper.localize("alert_dialog_title"),
+                        andMessage: FPLocalizationHelper.localize("msg_are_sure_data_lost"),
+                        completion: nil,
+                        withPositiveAction: FPLocalizationHelper.localize("Yes"),
+                        style: .default,
+                        andHandler: { [weak self] _ in
+                            self?.performCancelDismiss()
+                        },
+                        withNegativeAction: FPLocalizationHelper.localize("Cancel"),
+                        style: .default,
+                        andHandler: nil
+                    )
+                } else {
+                    self.performCancelDismiss()
+                }
+            }
+        }
+    }
+
+    private func performCancelDismiss() {
+        if self.isAssetEnabled, let isAssetTable = self.tableComponent?.tableOptions?.isAssetTable, isAssetTable {
+            let otherFieldTableSavedLinkings = FPFormDataHolder.shared.arrLinkingDB.filter { $0.fieldTemplateId != self.fieldDetails?.templateId || $0.isTableSaved == true }
             FPFormDataHolder.shared.arrLinkingDB = []
             FPFormDataHolder.shared.arrLinkingDB.append(contentsOf: otherFieldTableSavedLinkings)
             AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
         }
         FPFormDataHolder.shared.tableMediaCache = []
+        fp_deleteDraft()
         self.navigationController?.popViewController(animated: true)
     }
     
@@ -330,9 +392,10 @@ class FPTableEditViewController: UIViewController {
             return
         }
         guard let row = self.tableComponent?.rows?.first else { return }
-        
+
+        fp_triggerFirstSaveIfNeeded()
         FPUtility.showHUDWithLoadingMessage()
-        
+
         for _ in 1...rowCount {
             let newRow = self.tableComponent?.addNewRow(with: row.columns)
             if isSortFilterApplied{
@@ -352,6 +415,7 @@ class FPTableEditViewController: UIViewController {
     
     func addEmptyRowToTable(){
         guard let row = self.tableComponent?.rows?.first else { return }
+        fp_triggerFirstSaveIfNeeded()
         let newRow = self.tableComponent?.addNewRow(with: row.columns, ignoreDefaultVal: true)
         if isSortFilterApplied{
             _ = self.sortFilteredTableComponent?.addNewRow(with: row.columns, rowSortId: newRow?.sortUuid, ignoreDefaultVal: true)
@@ -477,6 +541,9 @@ class FPTableEditViewController: UIViewController {
                 } else {
                     self?.collectionView.reloadData()
                 }
+                // Save immediately after the full-row edit is committed so the
+                // draft reflects the latest state if the app is killed/crashed.
+                self?.fp_performAutoSave()
             }
         }
         let nav = UINavigationController(rootViewController: vc)
@@ -1318,47 +1385,63 @@ extension FPTableEditViewController: TableContentCellDelegate{
             self.addEmptyRowToTable()
         }
         self.resetMultipleSeletion()
-        let group = DispatchGroup()
-        for currentRow in arrRows {
-            group.enter()
-            var assetRowLocalId: String?
-            var assetRowId: String?
-            if let indexOfRow = self.tableComponent?.rows?.firstIndex(where: { $0.sortUuid == currentRow.sortUuid }){
-                if self.isSortFilterApplied{
-                    if let indexSRow = self.sortFilteredTableComponent?.rows?.firstIndex(where: { $0.sortUuid == currentRow.sortUuid }){
-                        self.sortFilteredTableComponent?.deleteSortedRow(at: indexSRow, orginalIndex: indexOfRow)
-                    }
-                }
-                if let dictvalue = self.tableComponent?.values?[safe:indexOfRow]{
-                    for (key, value) in dictvalue {
-                        if key == "__id__"{
-                            assetRowId = value as? String
-                        }else if key == "__localId__"{
-                            assetRowLocalId = value as? String
+        
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            
+            var assetRowIds = [String]()
+            var assetRowLocalIds = [String]()
+            
+            for currentRow in arrRows {
+                if let indexOfRow = self.tableComponent?.rows?.firstIndex(where: { $0.sortUuid == currentRow.sortUuid }){
+                    
+                    if self.isSortFilterApplied {
+                        if let indexSRow = self.sortFilteredTableComponent?.rows?.firstIndex(where: { $0.sortUuid == currentRow.sortUuid }){
+                            self.sortFilteredTableComponent?.deleteSortedRow(at: indexSRow, orginalIndex: indexOfRow)
                         }
                     }
+                    
+                    if let dictvalue = self.tableComponent?.values?[safe:indexOfRow]{
+                        for (key, value) in dictvalue {
+                            if key == "__id__", let id = value as? String {
+                                assetRowIds.append(id)
+                            } else if key == "__localId__", let lid = value as? String {
+                                assetRowLocalIds.append(lid)
+                            }
+                        }
+                    }
+                    self.tableComponent?.deleteRow(at:indexOfRow)
                 }
-                self.tableComponent?.deleteRow(at:indexOfRow)
             }
-            self.upsertDeleteAssetLinking(assetRowId: assetRowId, assetRowLocalId: assetRowLocalId)
-            group.leave()
-        }
-        group.notify(queue: DispatchQueue.main) {
-            if let layout = self.collectionView.collectionViewLayout as? FPSpreadsheetCollectionViewLayout{
+            
+            // Perform batch database update for asset linkings
+            if self.isAssetEnabled, let isAssetTable = self.tableComponent?.tableOptions?.isAssetTable, isAssetTable {
+                AssetFormLinkingDatabaseManager().batchUpsertDeleteAssetLinking(
+                    assetRowIds: assetRowIds, 
+                    assetRowLocalIds: assetRowLocalIds, 
+                    fieldTemplateId: self.fieldDetails?.templateId ?? "0", 
+                    form: FPFormDataHolder.shared.customForm
+                )
+            }
+            
+            DispatchQueue.main.async {
+                if let layout = self.collectionView.collectionViewLayout as? FPSpreadsheetCollectionViewLayout {
+                    if hasActiveSearch {
+                        layout.isNew = true
+                    } else {
+                        layout.removeRow(nRow: arrRows.count)
+                        layout.invalidateLayout()
+                    }
+                }
+                
                 if hasActiveSearch {
-                    layout.isNew = true
+                    self.fpApplyTableTextSearchFromField(animated: false)
                 } else {
-                    layout.removeRow(nRow: arrRows.count)
-                    layout.invalidateLayout()
+                    self.collectionView.reloadData()
                 }
+                self.collectionView.layoutIfNeeded()
+                FPUtility.hideHUD()
             }
-            if hasActiveSearch {
-                self.fpApplyTableTextSearchFromField(animated: false)
-            } else {
-                self.collectionView.reloadData()
-            }
-            self.collectionView.layoutIfNeeded()
-            FPUtility.hideHUD()
         }
     }
     
@@ -1406,6 +1489,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
                 self.collectionView.reloadItems(at: [index])
             }
         }
+        fp_triggerFirstSaveIfNeeded()
     }
     
     func inferValue(_ value: String) -> Any {
@@ -1457,6 +1541,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
         attachmentView.parentViewController = self
         attachmentView.delegate = self
         attachmentView.attachmentValue = data.value
+        attachmentView.sectionIndexForCapCheck = tableIndexPath?.section ?? 0
         attachmentView.showAttachmentPicker()
     }
     
@@ -1529,9 +1614,11 @@ extension FPTableEditViewController: AttachmentPickerDelegate{
                 }
             }
             self.collectionView.reloadData()
+            fp_performAutoSave()
+            fp_hasFirstChangeSaved = false
         }
     }
-    
+
 }
 
 protocol FPTableEditViewControllerDelegate{
@@ -2029,6 +2116,383 @@ extension FPTableEditViewController: UISearchBarDelegate {
         searchBar.resignFirstResponder()
         fpTableSearchDebounceWorkItem?.cancel()
         fpApplyTableTextSearchFromField(animated: true)
+    }
+}
+
+// MARK: - Auto-Save
+
+extension FPTableEditViewController {
+
+    // MARK: Draft key
+    
+    /// Stable draft key, computed based on available IDs.
+    /// Priority: fieldId > fieldLocalId > template fallback.
+    private var fp_draftKey: String {
+        return fp_buildDraftKey()
+    }
+        
+    private func fp_buildDraftKey() -> String {
+        // Build a stable structural key independent of global IDs but unique to the form instance.
+        // We include the parent form's local sqliteId to distinguish between multiple 
+        // instances of the same form template on the same ticket.
+        let ticketId = self.fpFormViewController?.ticketId?.stringValue ?? "0"
+        let parentFormLocalId = FPFormDataHolder.shared.customForm?.sqliteId?.stringValue ?? FPFormDataHolder.shared.customForm?.localClientId ?? "0"
+
+        let fieldTemplateId = self.fieldDetails?.templateId ?? ""
+        let section = self.tableIndexPath?.section ?? 0
+        let row = self.tableIndexPath?.row ?? 0
+        let installId = FPTableDraftDatabaseManager.installScopeId()
+
+        return "fp_tbl_path_\(ticketId)_\(parentFormLocalId)_\(fieldTemplateId)_s\(section)_r\(row)_\(installId)"
+    }
+
+    // MARK: DB dispatch helpers
+
+    private func fp_saveDraftToDB(key: String, value: String) {
+        if let parentForm = FPFormDataHolder.shared.customForm, parentForm.sqliteId == nil {
+            // Edge case: parent form not yet saved locally.
+            // We must persist the form record first so this draft has a valid parent.
+            self.fpFormViewController?.saveFormOfflineForTable { [weak self] success in
+                if success {
+                    // 1. Refresh local reference to fieldDetails to pick up the new sqliteId
+                    self?.fp_refreshFieldDetailsFromHolder()
+
+                    // 2. Retry save with REGENERATED key
+                    if let newKey = self?.fp_draftKey {
+                        self?.fp_saveDraftToDB(key: newKey, value: value)
+                    }
+                }
+            }
+            return
+        }
+
+        let sid = (self.fieldDetails?.sqliteId as? NSNumber)?.int64Value
+        let oid = self.fieldDetails?.objectId?.stringValue
+        let fid = FPFormDataHolder.shared.customForm?.sqliteId?.stringValue ?? FPFormDataHolder.shared.customForm?.localClientId ?? "0"
+
+        FPTableDraftDatabaseManager().saveDraft(key: key, formLocalId: fid, sqliteId: sid, objectId: oid, value: value)
+    }
+
+    private func fp_refreshFieldDetailsFromHolder() {
+        guard let holderForm = FPFormDataHolder.shared.customForm,
+              let sectionIndex = self.tableIndexPath?.section,
+              let fieldIndex = self.tableIndexPath?.row else { return }
+
+        if let section = holderForm.sections?[safe: sectionIndex],
+           let field = section.fields[safe: fieldIndex] {
+            self.fieldDetails = field
+        }
+    }
+
+    private func fp_fetchDraftFromDB(key: String, completion: @escaping (String?) -> Void) {
+        let sid = (self.fieldDetails?.sqliteId as? NSNumber)?.int64Value
+        let oid = self.fieldDetails?.objectId?.stringValue
+        FPTableDraftDatabaseManager().fetchDraftByMultiPath(draftKey: key, fieldLocalId: sid, fieldId: oid, completion: completion)
+    }
+
+    private func fp_deleteDraftFromDB(key: String) {
+        let sid  = (self.fieldDetails?.sqliteId as? NSNumber)?.int64Value
+        let oid  = self.fieldDetails?.objectId?.stringValue
+        let flid = FPFormDataHolder.shared.customForm?.sqliteId?.stringValue
+                   ?? FPFormDataHolder.shared.customForm?.localClientId
+        FPTableDraftDatabaseManager().deleteDraftByMultiPath(draftKey: key, fieldLocalId: sid, fieldId: oid, formLocalId: flid)
+    }
+
+    // MARK: Setup / teardown
+
+    func fp_setupAutoSave() {
+        guard !isAnalysed && !isFromHistory else { return }
+        fp_autoSaveTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
+            self?.fp_autoSave()
+        }
+        // willResignActive fires for BOTH app-switch AND incoming calls (carrier + VoIP).
+        // before the system might kill or suspend the app.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(fp_autoSave),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(fp_autoSave),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+    }
+
+    func fp_stopAutoSave() {
+        fp_autoSaveTimer?.invalidate()
+        fp_autoSaveTimer = nil
+        NotificationCenter.default.removeObserver(
+            self,
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.removeObserver(
+            self,
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+    }
+
+    // MARK: Save draft
+
+    @objc func fp_autoSave() {
+        // Commit any active text field BEFORE taking the snapshot so the draft
+        // captures the full current state including in-progress text input.
+        view.endEditing(true)
+        fp_performAutoSave()
+    }
+
+    func fp_performAutoSave() {
+        guard !isAnalysed && !isFromHistory else { return }
+        guard let tableComponent = self.tableComponent else { return }
+
+        let key = fp_draftKey
+        let valuesSnapshot = tableComponent.getValuesObject()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let jsonValue = valuesSnapshot.getJson()
+
+            guard !jsonValue.isEmpty else {
+                debugPrint("FPTableEdit: auto-save skipped — empty JSON for key=\(key)")
+                return
+            }
+
+            self.fp_saveDraftToDB(key: key, value: jsonValue)
+            debugPrint("FPTableEdit: auto-saved draft key=\(key) rows=\(valuesSnapshot.count)")
+        }
+    }
+
+    private func fp_triggerFirstSaveIfNeeded() {
+        guard !fp_hasFirstChangeSaved else { return }
+        fp_hasFirstChangeSaved = true
+        fp_performAutoSave()
+    }
+
+    // MARK: Delete draft
+
+    func fp_deleteDraft() {
+        let key = fp_draftKey
+        DispatchQueue.global(qos: .background).async {
+            self.fp_deleteDraftFromDB(key: key)
+        }
+    }
+
+    // MARK: Recovery
+
+    private func fp_normalizeJsonForComparison(_ json: String) -> String {
+        guard let data = json.data(using: .utf8),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return json
+        }
+        let stripped = array.map { row -> [String: Any] in
+            var r = row
+            r.removeValue(forKey: "__localId__")
+            return r
+        }
+        guard let result = try? JSONSerialization.data(withJSONObject: stripped, options: .sortedKeys),
+              let str = String(data: result, encoding: .utf8) else {
+            return json
+        }
+        return str
+    }
+
+    func fp_checkAndRecoverDraft() {
+        guard !isAnalysed && !isFromHistory else { return }
+        let key = fp_draftKey
+
+        fp_fetchDraftFromDB(key: key) { [weak self] draftValue in
+            guard let self = self,
+                  let draftValue = draftValue,
+                  !draftValue.isEmpty else { return }
+
+            DispatchQueue.main.async {
+                let currentValues = self.tableComponent?.getValuesObject()
+                
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    guard let self = self else { return }
+                    
+                    if let currentJson = currentValues?.getJson() {
+                        let normCurrent = self.fp_normalizeJsonForComparison(currentJson)
+                        let normDraft   = self.fp_normalizeJsonForComparison(draftValue)
+                        if normCurrent == normDraft { return }
+                    }
+                    
+                    DispatchQueue.main.async {
+                        _ = FPUtility.showAlertController(
+                            title: FPLocalizationHelper.localize("alert_dialog_title"),
+                            andMessage: FPLocalizationHelper.localize("msg_restore_unsaved_changes"),
+                            completion: nil,
+                            withPositiveAction: FPLocalizationHelper.localize("Restore"),
+                            style: .default,
+                            andHandler: { [weak self] _ in
+                                guard let self = self else { return }
+                                self.fp_applyDraft(draftValue)
+                            },
+                            withNegativeAction: FPLocalizationHelper.localize("Discard"),
+                            style: .destructive,
+                            andHandler: { [weak self] _ in
+                                self?.fp_deleteDraft()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+    private func fp_applyDraft(_ draftValue: String) {
+        guard let tableOptions = self.tableComponent?.tableOptions,
+              let form = FPFormDataHolder.shared.customForm else { return }
+
+        FPUtility.showHUDWithLoadingMessage()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            
+            let index = self.tableIndexPath ?? IndexPath(row: 0, section: 0)
+            let recovered = TableComponent().prepareData(
+                item: tableOptions,
+                values: draftValue,
+                index: index,
+                fieldDetails: self.fieldDetails,
+                customForm: form
+            )
+            
+            DispatchQueue.main.async {
+                self.tableComponent = recovered
+                if let layout = self.collectionView.collectionViewLayout as? FPSpreadsheetCollectionViewLayout {
+                    let totalSections = (recovered.rows?.count ?? 0) + 1
+                    layout.updateRowCountOnly(to: totalSections)
+                }
+                self.collectionView.reloadData()
+                FPUtility.hideHUD()
+                
+                // Delete after successful restore so stale
+                // draft cannot be offered again on next open.
+                self.fp_deleteDraft()
+            }
+        }
+    }
+}
+
+// MARK: - Auto-save hint banner
+
+private extension FPTableEditViewController {
+
+    func fp_showAutoSaveHintIfNeeded() {
+        guard !isAnalysed && !isFromHistory else { return }
+        // Use Keychain so the flag survives logout/login switches and persists per install.
+        // UserDefaults is cleared on logout which would incorrectly re-show the hint for each user.
+        let key = "ZenForms.tableDraftHintSeen"
+        guard !fp_hintSeenFromKeychain(key: key) else { return }
+        fp_setHintSeenInKeychain(key: key)
+
+        let banner = UIView()
+        banner.backgroundColor = .secondarySystemBackground
+        banner.layer.cornerRadius = 10
+        banner.layer.borderWidth = 1
+        banner.layer.borderColor = UIColor.systemBlue.withAlphaComponent(0.35).cgColor
+        banner.translatesAutoresizingMaskIntoConstraints = false
+
+        banner.layer.shadowColor = UIColor.black.cgColor
+        banner.layer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.45 : 0.18
+        banner.layer.shadowRadius = 10
+        banner.layer.shadowOffset = CGSize(width: 0, height: 4)
+        banner.layer.masksToBounds = false
+
+        let icon = UIImageView(image: UIImage(systemName: "arrow.counterclockwise.circle.fill"))
+        icon.tintColor = .systemBlue
+        icon.contentMode = .scaleAspectFit
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+
+        let label = UILabel()
+        label.text = FPLocalizationHelper.localize("msg_table_autosave_hint")
+        label.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 14))
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .label
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let closeBtn = UIButton(type: .system)
+        closeBtn.setImage(UIImage(systemName: "xmark"), for: .normal)
+        closeBtn.tintColor = .secondaryLabel
+        closeBtn.accessibilityLabel = FPLocalizationHelper.localize("DISMISS")
+        closeBtn.translatesAutoresizingMaskIntoConstraints = false
+        closeBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+        banner.addSubview(icon)
+        banner.addSubview(label)
+        banner.addSubview(closeBtn)
+        view.addSubview(banner)
+
+        NSLayoutConstraint.activate([
+            banner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            banner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            banner.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+
+            icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 10),
+            icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 22),
+            icon.heightAnchor.constraint(equalToConstant: 22),
+
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -8),
+            label.topAnchor.constraint(equalTo: banner.topAnchor, constant: 10),
+            label.bottomAnchor.constraint(equalTo: banner.bottomAnchor, constant: -10),
+
+            closeBtn.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -10),
+            closeBtn.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            closeBtn.widthAnchor.constraint(equalToConstant: 26),
+            closeBtn.heightAnchor.constraint(equalToConstant: 26),
+        ])
+
+        banner.alpha = 0
+        banner.transform = CGAffineTransform(translationX: 0, y: -32)
+
+        UIView.animate(withDuration: 0.35, delay: 0.4, usingSpringWithDamping: 0.85, initialSpringVelocity: 0) {
+            banner.alpha = 1
+            banner.transform = .identity
+        } completion: { _ in
+            banner.layer.shadowPath = UIBezierPath(
+                roundedRect: banner.bounds,
+                cornerRadius: banner.layer.cornerRadius
+            ).cgPath
+        }
+
+        let dismiss = { [weak banner] in
+            UIView.animate(withDuration: 0.25) {
+                banner?.alpha = 0
+                banner?.transform = CGAffineTransform(translationX: 0, y: -32)
+            } completion: { _ in banner?.removeFromSuperview() }
+        }
+
+        closeBtn.addAction(UIAction { _ in dismiss() }, for: .touchUpInside)
+
+        if !UIAccessibility.isVoiceOverRunning {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { dismiss() }
+        }
+    }
+
+    private func fp_hintSeenFromKeychain(key: String) -> Bool {
+        let query: [CFString: Any] = [
+            kSecClass:            kSecClassGenericPassword,
+            kSecAttrAccount:      key,
+            kSecReturnData:       true,
+            kSecMatchLimit:       kSecMatchLimitOne
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func fp_setHintSeenInKeychain(key: String) {
+        let attributes: [CFString: Any] = [
+            kSecClass:       kSecClassGenericPassword,
+            kSecAttrAccount: key,
+            kSecValueData:   Data([1])
+        ]
+        SecItemAdd(attributes as CFDictionary, nil)
     }
 }
 

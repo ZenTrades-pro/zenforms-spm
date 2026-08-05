@@ -54,14 +54,16 @@ class FPSegmentView: UIView {
     }
 
     private func notifyTableToUpdateHeight() {
-        guard let tableView = sequence(first: superview, next: { $0?.superview })
-            .first(where: { $0 is UITableView }) as? UITableView else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let tableView = sequence(first: self.superview, next: { $0?.superview })
+                      .first(where: { $0 is UITableView }) as? UITableView,
+                  tableView.superview != nil,
+                  tableView.window != nil else { return }
 
-        // Must be on main thread. Use async to avoid crashing if data source changed in current cycle
-        DispatchQueue.main.async {
             UIView.performWithoutAnimation {
-                tableView.beginUpdates()
-                tableView.endUpdates()
+                tableView.setNeedsLayout()
+                tableView.layoutIfNeeded()
             }
         }
     }

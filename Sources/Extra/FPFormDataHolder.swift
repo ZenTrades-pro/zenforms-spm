@@ -523,7 +523,8 @@ struct FPFormDataHolder{
                         }
                     }else if fieldDetails.getUIType() == .TABLE || fieldDetails.getUIType() == .TABLE_RESTRICTED {
                         let tableOptions = fieldDetails.getTableOptions(strJson: fieldDetails.options ?? "")
-                        let tableComponent = TableComponent().prepareData(item: tableOptions ?? TableOptions(), values: fieldDetails.value,index: indexPath, fieldDetails: fieldDetails, customForm: form)
+                        let rowCount = getRowsAt(index: indexPath)
+                        let tableComponent = TableComponent().prepareData(item: tableOptions ?? TableOptions(), values: fieldDetails.value, index: indexPath, rowCount: rowCount, fieldDetails: fieldDetails, customForm: form)
                         tableComponent.rows?.enumerated().forEach({ (rowIndex, row) in
                             row.columns.enumerated().forEach { (columnIndex, data) in
                                 if(data.uiType == "ATTACHMENT"){
@@ -615,6 +616,10 @@ struct FPFormDataHolder{
     
     public mutating func updateServerUrl(url: String, key: IndexPath, index: Int){
        var media  =  filesAtIndex[key]?[index]
+        
+        // Move local file to cache after successful upload to S3
+        cacheLocalFile(at: media?.filePath)
+        
         media?.serverUrl = url
         media?.filePath =  nil
         filesAtIndex[key]?[index] = media!
@@ -953,6 +958,41 @@ struct FPFormDataHolder{
     }
 
     
+    // MARK: - Per-section local media cap
+    // Defaults can be overridden at runtime via ZenForms.configureSectionMediaLimit(cap:enabled:),
+    // which the host app calls after fetching values from Firebase Remote Config.
+
+    /// Maximum local (not yet uploaded) media files per section.
+    /// 0 = not configured (unlimited). Must be set via ZenForms.configureSectionMediaLimit(cap:enabled:).
+    public static var sectionLocalMediaCap: Int = 0
+
+    /// Whether the per-section media limit is enforced. Default: true.
+    public static var isSectionMediaLimitEnabled: Bool = true
+
+    /// Count of local (not yet uploaded) media across all field types (FILE, BUTTON_RADIO, SIGNATURE_PAD,
+    /// TABLE/TABLE_RESTRICTED attachment columns) in the given section.
+    public func localMediaCount(inSection sectionIndex: Int) -> Int {
+        let fieldCount = filesAtIndex
+            .filter { $0.key.section == sectionIndex }
+            .flatMap { $0.value }
+            .filter { ($0.serverUrl ?? "").isEmpty }
+            .count
+        let tableCount = tableMedia
+            .filter { $0.parentTableIndex?.section == sectionIndex }
+            .flatMap { $0.mediaAdded }
+            .filter { ($0.serverUrl ?? "").isEmpty }
+            .count
+        return fieldCount + tableCount
+    }
+
+    /// Returns true if `count` more local media files can be added to the section without exceeding the cap.
+    /// Returns true when: limit is disabled, OR cap is 0 (not configured via configureSectionMediaLimit).
+    public func canAddLocalMedia(toSection sectionIndex: Int, count: Int = 1) -> Bool {
+        guard FPFormDataHolder.isSectionMediaLimitEnabled else { return true }
+        guard FPFormDataHolder.sectionLocalMediaCap > 0 else { return true }
+        return localMediaCount(inSection: sectionIndex) + count <= FPFormDataHolder.sectionLocalMediaCap
+    }
+
     func getFiledFilesArray() -> [IndexPath:[SSMedia]] {
         return filesAtIndex
     }
@@ -989,11 +1029,22 @@ struct FPFormDataHolder{
         // Clear suggestion and checklist caches
         suggestionAtIndex.removeAll()
         checkListAtIndex.removeAll()
+        
+        // Clear heavy table components and row data caches.
+        // These will be lazily re-prepared when cells are next configured.
+        tableComponents.removeAll()
+        rows.removeAll()
     }
     
     mutating func removeMediaAt(indexPath: IndexPath, index: Int){
-        if let media = filesAtIndex[indexPath]?[index], media.filePath == nil, let id = media.id{
-            updateFileToRemove(file: id, inSection: indexPath.section, atIndex: indexPath.row)
+        // Clean up local file if it exists
+        if let media = filesAtIndex[indexPath]?[index] {
+            deleteLocalFile(at: media.filePath)
+            
+            // Existing logic for server-synced files
+            if media.filePath == nil, let id = media.id {
+                updateFileToRemove(file: id, inSection: indexPath.section, atIndex: indexPath.row)
+            }
         }
         filesAtIndex[indexPath]?.remove(at: index)
         updateFieldFiles(files: filesAtIndex[indexPath], inSection: indexPath.section, atIndex: indexPath.row)
@@ -1009,6 +1060,35 @@ struct FPFormDataHolder{
             }
         }else{
             rows[index] = 1
+        }
+    }
+    
+    // MARK: - File Cleanup Helper
+    
+    /// Safely deletes a file from disk if it exists
+    /// - Parameter filePath: The local file path to delete
+    func deleteLocalFile(at filePath: String?) {
+        guard let localPath = filePath else { return }
+        
+        do {
+            if FileManager.default.fileExists(atPath: localPath) {
+                try FileManager.default.removeItem(atPath: localPath)
+            }
+        } catch {
+            // Silently handle file deletion errors
+        }
+    }
+    
+    /// Moves a local file to the cache directory instead of deleting it
+    /// - Parameter filePath: The local file path to move
+    func cacheLocalFile(at filePath: String?) {
+        guard let localPath = filePath, !localPath.isEmpty else { return }
+        
+        if let cachedPath = FPUtility.moveFileToCache(atPath: localPath) {
+            debugPrint("Successfully cached file to: \(cachedPath)")
+        } else {
+            // Fallback to deletion if move fails to ensure cleanup from temporary location
+            deleteLocalFile(at: localPath)
         }
     }
     

@@ -77,6 +77,19 @@ public protocol ZenFormsLogDelegate: AnyObject {
     func sendErrorLog(_ dictLog: [String : Any])
 }
 
+/// Protocol for tracking file uploads
+/// Implement this in your main app to integrate with FailedUploadTracker
+public protocol ZenFormsFailedFilesTrackingDelegate: AnyObject {
+    /// Called when a file upload fails and should be tracked for cleanup
+    func trackFailedUpload(filePath: String)
+    
+    /// Called when a file upload succeeds and should be removed from tracking
+    func removeFromTracking(filePath: String)
+    
+    /// Called when form view controller deinits to cleanup all tracked failed uploads
+    func cleanupAllTrackedFailedUploads()
+}
+
 public enum ZenFormsBundle {
     /// Resource bundle for ZenForms Swift Package
     public static let bundle: Bundle = {
@@ -89,6 +102,7 @@ public final class ZenForms {
 
     public weak var delegate: ZenFormsSyncAssetLinkingDelegate?
     public weak var logDelegate: ZenFormsLogDelegate?
+    public weak var failedFilesTrackingDelegate: ZenFormsFailedFilesTrackingDelegate?
 
     public static let shared = ZenForms()
     
@@ -100,6 +114,16 @@ public final class ZenForms {
         
     public class func initializeDB(){
         FPLocalDatabaseManager.shared.migrateGRDB()
+        DispatchQueue.global(qos: .utility).async {
+            FPTableDraftDatabaseManager().deleteOrphanedDrafts()
+        }
+    }
+
+    /// Call on logout — removes all table draft data so stale restore prompts never appear for the next user.
+    public class func clearAllTableDrafts() {
+        DispatchQueue.global(qos: .utility).async {
+            FPTableDraftDatabaseManager().deleteAllDrafts()
+        }
     }
 
     public class func configureZenForms(serverInfo:ZenServerAndAuthenticationInfo, userInfo:ZenUserInfo){
@@ -141,7 +165,19 @@ public final class ZenForms {
     public func getComputedFieldsForZenForm(ticketID:String){
         FPFormsServiceManager.getComputedFields(ticketID: ticketID)
     }
-    
+
+    /// Call from the host app's didReceiveMemoryWarning to release in-memory form caches.
+    public func clearFormCaches() {
+        FPFormDataHolder.shared.clearFormCaches()
+    }
+
+    /// Apply per-section media limit values sourced from the host app's remote config.
+    /// Call this before opening a form (e.g. from TicketChecklistViewController.openZenformDetail).
+    public class func configureSectionMediaLimit(cap: Int, enabled: Bool) {
+        FPFormDataHolder.sectionLocalMediaCap = cap
+        FPFormDataHolder.isSectionMediaLimitEnabled = enabled
+    }
+
     public class func getConstantsForZenForm(){
         FPFormsServiceManager.getZenFormConstants()
     }
@@ -296,6 +332,12 @@ public final class ZenForms {
         }
     }
     
+    public class func updateFPFormDownloadStatus(objectId: String, downloadStatus: String, downloadURL: String?, completion: @escaping (() -> ())) {
+        FPFormsDatabaseManager().updateDownloadStatus(objectId: objectId, downloadStatus: downloadStatus, downloadURL: downloadURL) {
+            completion()
+        }
+    }
+
     public class func upsertFPForms(forms: [FPForms], bySqliteId: Bool, ticketId:NSNumber, completion: @escaping (() -> ())) {
         if bySqliteId{
             FPFormsDatabaseManager().upsertForms(forms: forms, moduleId: FPFormMduleId, ticketId: ticketId) {
@@ -361,6 +403,7 @@ public final class ZenForms {
     public class func logoutUser(){
         FPFormsServiceManager.resetDifferntialMetaFor(commonTemplate:commonFPFormTemplates) {}
         FPTempStore.shared.clear()
+        ZenForms.clearAllTableDrafts()
     }
     
     public class func proceedWithAssetFormLinking(assetData:AssetInspectionData, isScannedResult:Bool, fieldTemplateId:String?){

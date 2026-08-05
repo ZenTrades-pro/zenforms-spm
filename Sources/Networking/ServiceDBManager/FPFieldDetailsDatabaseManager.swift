@@ -313,7 +313,6 @@ struct FPFieldDetailsDatabaseManager: FPDataBaseQueries {
     func getUpdateQuery(_ sqliteId: Int, _ item: FPFieldDetails) -> String {
         var updateQuery = self.getUpdateQuery()
        
-    // ✅ SAFE id update (prevents UNIQUE constraint crash)
        if let value = item.objectId {
            updateQuery += """
            \(FPColumn.id) = CASE
@@ -548,6 +547,18 @@ struct FPFieldDetailsDatabaseManager: FPDataBaseQueries {
     func updateFieldDetails(_ item: FPFieldDetails) {
         if let id = item.sqliteId as? Int {
             FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([self.getUpdateQuery(id, item)], dbManager: self)
+        } else if let remoteId = item.objectId?.intValue {
+            // Fallback: sqliteId reconciliation failed (e.g. auto-populate or leaked field
+            // whose objectId/sortPosition didn't match a local row). Update by server objectId
+            // so the DB row is not silently skipped and the field value reaches local storage.
+            FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([self.getUpdateQueryByObjectId(remoteId, item)], dbManager: self)
+        }
+    }
+
+    func updateFieldDetails(_ item: FPFieldDetails, completion: @escaping () -> Void) {
+        guard let id = item.sqliteId as? Int else { completion(); return }
+        FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([self.getUpdateQuery(id, item)], dbManager: self) { _ in
+            completion()
         }
     }
     

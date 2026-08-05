@@ -25,12 +25,15 @@ protocol FPCollectionCellDelegate{
 
 
 public protocol ZenFormsDelegate: NSObject {
-    func formUpdated()//reload locally
-    func refreshListNeeded()//refresh list from server
+    /// Reload list from local DB. Pass a completion to get a callback when done —
+    /// used by the library to sequence dismiss after the list is fully up-to-date.
+    func formUpdated(completion: (() -> Void)?)
+    func refreshListNeeded(showLoader:Bool)//refresh list from server
     func newFormCancelClicked()
     func addQuickNoteClicked()
     func mixpanelEvent(eventName: String, properties:[String:Any]?)
 }
+
 
 public protocol ZenFormsAssetLinkingDelegate: NSObject {
     func openBarcodeScanner(isOverWriteAsset:Bool, baseVc: UIViewController?, linkedAssets:[[String:NSNumber?]], fieldTemplateId:String?)
@@ -213,8 +216,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
             form.objectId = nil
         }
         FPFormDataHolder.shared.resetData()
-        // Use sqliteId as session ID if available, otherwise fallback to UUID for new forms
-        FPFormDataHolder.shared.currentFormSessionId = form.sqliteId?.stringValue ?? UUID().uuidString
+        // Use localClientId as a stable session identifier that survives crashes and syncs.
+        FPFormDataHolder.shared.currentFormSessionId = form.sqliteId?.stringValue ?? form.localClientId ?? UUID().uuidString
         FPFormDataHolder.shared.customForm = form
         FPFormDataHolder.shared.getFilesFromValue(form: form)
         btnPrevious.currentView = self.navigationController?.view ?? self.view
@@ -263,6 +266,9 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     
     deinit {
         NotificationCenter.default.removeObserver(self)
+        
+        // Cleanup all tracked failed uploads for this session
+        ZenForms.shared.failedFilesTrackingDelegate?.cleanupAllTrackedFailedUploads()
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -273,6 +279,11 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         }
     }
     
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        handleMemoryWarning()
+    }
+    
     @objc func handleMemoryWarning() {
         // Clear local file attachment tracking
         isFileAttachedInIndex.removeAll()
@@ -280,8 +291,14 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         // Clear FPFormDataHolder caches
         FPFormDataHolder.shared.clearFormCaches()
         
-        // Force table reload to release cell references
-        formTableView.reloadData()
+        // Clear system caches
+        URLCache.shared.removeAllCachedResponses()
+        
+        // Force table reload to release cell references and their hosted SwiftUI views
+        // if the view is currently visible
+        if isViewLoaded && view.window != nil {
+            formTableView.reloadData()
+        }
     }
     
     func resetLocalVariables(){
@@ -399,6 +416,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     FPFormsServiceManager.uploadTableAttachmentsForCurrentSection(section: self.previousSection) { [weak self] isTableAttachmentUploaded in
                         if(isTableAttachmentUploaded){
                             FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self?.ticketId ?? 0, section: formSection, form: form) { [weak self] form, _error in
+                                self?.fpClearTableDraftsForSection(formSection)
                                 self?.handleSectionControlUI()
                             }
                         }else{
@@ -498,6 +516,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     
     @IBAction func previousButtonAction(_ sender: UIButton) {
         self.view.endEditing(true)
+        self.delegate?.mixpanelEvent(eventName: "FORM_PREVIOUS_CLICKED", properties: nil)
         if(self.isAnalysed || self.isFromHistory){
             return showPreviousSection()
         }
@@ -556,8 +575,9 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 if(status){
                     FPFormsServiceManager.uploadTableAttachmentsForCurrentSection(section: self.section) { isTableAttachmentUploaded in
                         if(isTableAttachmentUploaded){
-                            FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: formSection, form: form) { form, _error in
-                                self.showPreviousSection()
+                            FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: formSection, form: form) { [weak self] form, _error in
+                                self?.fpClearTableDraftsForSection(formSection)
+                                self?.showPreviousSection()
                             }
                         }else{
                             self.stopLoadings()
@@ -595,6 +615,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     
     @IBAction func nextButtonAction(_ sender: UIButton) {
         self.view.endEditing(true)
+        self.delegate?.mixpanelEvent(eventName: "FORM_NEXT_CLICKED", properties: nil)
         if(self.isAnalysed || self.isFromHistory){
             return showNextSection()
         }
@@ -659,8 +680,9 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 if(status){
                     FPFormsServiceManager.uploadTableAttachmentsForCurrentSection(section: self.section) { isTableAttachmentUploaded in
                         if(isTableAttachmentUploaded){
-                            FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: formSection, form: form) { form, _error in
-                                self.showNextSection()
+                            FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: formSection, form: form) { [weak self] form, _error in
+                                self?.fpClearTableDraftsForSection(formSection)
+                                self?.showNextSection()
                             }
                         }else{
                             self.stopLoadings()
@@ -1017,9 +1039,10 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         FPFormDataHolder.shared.resetData()
         FPFormDataHolder.shared.customForm = fpform
         FPFormDataHolder.shared.getFilesFromValue(form: fpform)
-        FPFormsDatabaseManager().updateForm(form: fpform, ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId, shouldUpdateBySqliteId: false) {  _, _ in
+        FPFormsDatabaseManager().updateForm(form: fpform, ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId, shouldUpdateBySqliteId: false) {  [weak self] _, _ in
+            self?.fpClearAllTableDrafts()
             DispatchQueue.main.async {
-                self.formTableView.reloadData()
+                self?.formTableView.reloadData()
             }
         }
     }
@@ -1047,7 +1070,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                         }
                         self.isNew = false
                         FPFormDataHolder.shared.customForm = nfpform
-                        self.delegate?.formUpdated()
+                        self.fpClearAllTableDrafts()
+                        self.delegate?.formUpdated(completion: nil)
                         self.stopLoadings()
                     }
                     completion(true)
@@ -1082,11 +1106,15 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                             guard let self = self else { return }
                             FPFormsServiceManager.routeToPartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: formSection, justScannedSection: justScannedSection, form: form, sectionIndex:sectionIndex, setSynced: false, assetLinkDetail: assetLinkJson) { [weak self] form, error in
                                 if error == nil {
+                                    self?.fpClearTableDraftsForSection(formSection)
                                     DispatchQueue.main.async { [weak self] in
-                                        self?.stopLoadings()
                                         if isDismiss{
-                                            self?.delegate?.formUpdated()
-                                            self?.dismiss()
+                                            // Full form dismissed — full draft cleanup handled by saveForm (line ~1211)
+                                            self?.delegate?.formUpdated(completion: { [weak self] in
+                                                self?.dismiss()
+                                            })
+                                        }else{
+                                            self?.stopLoadings()
                                         }
                                     }
                                     completion(true)
@@ -1140,6 +1168,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     
     @objc func saveButtonAction() {
         self.view.endEditing(true)
+        self.delegate?.mixpanelEvent(eventName: "FORM_SAVE_CLICKED", properties: nil)
         if self.view.subviews.last?.tag == 1991{
             //means TableAttachementView is showing so first dismiss it then save  so ignoring save action
             return
@@ -1182,6 +1211,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
             stopLoadings()
             return
         }
+        let snapshotFormLocalId = FPFormDataHolder.shared.customForm?.sqliteId?.stringValue
+                                  ?? FPFormDataHolder.shared.customForm?.localClientId
 
         isSaveRefreshing = true
         
@@ -1202,16 +1233,29 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                             FPUtility.findAssetLinkingsFor(form: form, linkingDelegate: self.linkingDelegate) { [weak self] assetLinkJson in
                                 guard let self = self else { return }
                                 FPFormsServiceManager.routeToSaveCustomForm(ticketId:self.ticketId ?? 0, isNew: self.isNew, form:form , setSynced: false, assetLinkDetail: assetLinkJson) { [weak self] serverForm, error in
-                                    self?.stopLoadings()
                                     if error == nil {
+                                        let clearId = serverForm?.sqliteId?.stringValue ?? snapshotFormLocalId
+                                        self?.fpClearAllTableDrafts(formLocalId: clearId)
                                         // Update session ID to use sqliteId if it became available after save
                                         FPFormDataHolder.shared.updateSessionIdWithSqliteId()
-                                        
+
                                         if isDismiss{
                                             DispatchQueue.main.async { [weak self] in
-                                                self?.delegate?.refreshListNeeded()
-                                                self?.dismiss()
+                                                guard let self = self else { return }
+                                                if form.objectId == nil {
+                                                    // New form: stop loader, then refresh list + dismiss.
+                                                    self.stopLoadings()
+                                                    self.delegate?.refreshListNeeded(showLoader: isDismiss)
+                                                    self.dismiss()
+                                                } else {
+                                                    // Existing form: keep loader running while the host fetches local DB.
+                                                    self.delegate?.formUpdated(completion: { [weak self] in
+                                                        self?.dismiss()
+                                                    })
+                                                }
                                             }
+                                        } else {
+                                            self?.stopLoadings()
                                         }
                                         if isRefreshForm, let serverForm = serverForm{
                                             let fpform = serverForm
@@ -1224,6 +1268,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                                         }
                                         completion?(true)
                                     }else {
+                                        self?.stopLoadings()
                                         FPUtility.printErrorAndShowAlert(error: error)
                                         completion?(false)
                                     }
@@ -1242,8 +1287,65 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         })
     }
     
+    
+    private func renameForm(name: String) {
+        guard let form = FPFormDataHolder.shared.customForm else { return }
+        form.name = name
+        form.displayName = name
+        FPFormsServiceManager.renameCustomForm(form: form) { [weak self] _, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.stopLoadings()
+                if error == nil {
+                    self.delegate?.formUpdated(completion: { [weak self] in
+                        self?.dismiss()
+                    })
+                } else {
+                    FPUtility.printErrorAndShowAlert(error: error)
+                }
+            }
+        }
+    }
+
+    func saveFormOfflineForTable( completion: ((_ status:Bool)->Void)? = nil){
+        guard let form = FPFormDataHolder.shared.getProcessedForm(isNew:  self.isNew) else {
+            completion?(false)
+            return
+        }
+        FPUtility.findAssetLinkingsFor(form: form, linkingDelegate: self.linkingDelegate) { [weak self] assetLinkJson in
+            guard let self = self else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                // Generate localClientId if not already set (similar to sqliteId assignment pattern)
+                if form.localClientId == nil || form.localClientId?.isEmpty == true {
+                    form.localClientId = FPUtility.nanoID()
+                }
+                form.isSyncedToServer = false
+                form.isActive = true
+                FPFormsServiceManager.upsertLocalData(ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId, form: form) { form, error in
+                    FPFormDataHolder.shared.updateSessionIdWithSqliteId()
+                    let group = DispatchGroup()
+                    for linking in FPFormDataHolder.shared.arrLinkingDB{
+                        let updated = linking
+                        updated.customFormLocalId = form?.sqliteId
+                        updated.isNotConfirmed = false
+                        group.enter()
+                        AssetFormLinkingDatabaseManager().upsert(item: updated) { _ in
+                            group.leave()
+                        }
+                    }
+                    FPFormDataHolder.shared.arrLinkingDB = []
+                    FPFormDataHolder.shared.customForm = form
+                    completion?(true)
+                }
+            }
+            return
+        }
+    }
+    
     func saveEmptyForm(completion:@escaping(_ status:Bool)->Void){
         self.view.endEditing(true)
+        let snapshotFormLocalId = FPFormDataHolder.shared.customForm?.sqliteId?.stringValue
+                                  ?? FPFormDataHolder.shared.customForm?.localClientId
         isSaveRefreshing = true
         DispatchQueue.main.asyncAfter(deadline: .now()+0.25, execute: {
             FPFormsServiceManager.uploadMediasAttached { status in
@@ -1255,16 +1357,17 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                                 return
                             }
                             FPUtility.findAssetLinkingsFor(form: form, linkingDelegate: self.linkingDelegate) { assetLinkJson in
-                                FPFormsServiceManager.routeToSaveCustomForm(ticketId:self.ticketId ?? 0, isNew: self.isNew, form:form , setSynced: false, assetLinkDetail: assetLinkJson) { form, error in
+                                FPFormsServiceManager.routeToSaveCustomForm(ticketId:self.ticketId ?? 0, isNew: self.isNew, form:form , setSynced: false, assetLinkDetail: assetLinkJson) { [weak self]  serverForm, error in
                                     DispatchQueue.main.async {
-                                        self.stopLoadings()
+                                        self?.stopLoadings()
                                         if error == nil {
-                                            FPFormDataHolder.shared.customForm = form
+                                            self?.fpClearAllTableDrafts(formLocalId: snapshotFormLocalId)
+                                            FPFormDataHolder.shared.customForm = serverForm
                                             // Update session ID to use sqliteId if it became available after save
                                             FPFormDataHolder.shared.updateSessionIdWithSqliteId()
-                                            self.customForm = form
-                                            self.isNew = false
-                                            self.delegate?.refreshListNeeded()
+                                            self?.customForm = serverForm
+                                            self?.isNew = false
+                                            self?.delegate?.refreshListNeeded(showLoader: false)
                                             completion(true)
                                         }else{
                                             FPUtility.printErrorAndShowAlert(error: error)
@@ -1411,17 +1514,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                         fileNameTooLongAlert.applyLegacyActionSheetStyle()
                         self.present(fileNameTooLongAlert, animated: true, completion: nil)
                     }else{
-                        self.customForm.name = strName
-                        self.customForm.displayName = strName
-                        FPFormDataHolder.shared.customForm?.name = strName
-                        FPFormDataHolder.shared.customForm?.displayName = strName
-                        self.imgFormTitleEdit.isHidden = true
-                        self.formNameActivityLoader.isHidden = false
-                        self.formNameActivityLoader.startAnimating()
-                        self.btnNext.updateInteraction(isEnabled: false)
-                        self.btnPrevious.updateInteraction(isEnabled: false)
-                        self.barSaveButton?.isEnabled = false
-                        self.saveForm()
+                        self.proceedToEditFormName(strName: strName)
                     }
                 }else{
                     let invalidNameAlert = UIAlertController(title: FPLocalizationHelper.localize("Invalid_Name"),
@@ -1443,6 +1536,25 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         self.present(alertController, animated: true)
     }
     
+    func proceedToEditFormName(strName:String){
+        self.customForm.name = strName
+        self.customForm.displayName = strName
+        FPFormDataHolder.shared.customForm?.name = strName
+        FPFormDataHolder.shared.customForm?.displayName = strName
+        self.imgFormTitleEdit.isHidden = true
+        self.formNameActivityLoader.isHidden = false
+        self.formNameActivityLoader.startAnimating()
+        self.btnNext.updateInteraction(isEnabled: false)
+        self.btnPrevious.updateInteraction(isEnabled: false)
+        self.barSaveButton?.isEnabled = false
+        let formExistsLocally = self.customForm.objectId != nil || self.customForm.sqliteId != nil
+        if formExistsLocally {
+            self.renameForm(name: strName)
+        } else {
+            self.saveForm()
+        }
+    }
+    
     func cloneCurrentForm() {
         self.isNew = true
         self.isPreviousForm = false
@@ -1456,7 +1568,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     @objc func cancelButtonAction() {
         // Close keyboard first
         self.view.endEditing(true)
-        
+        self.delegate?.mixpanelEvent(eventName: "FORM_CANCEL_CLICKED", properties: nil)
         // Wait briefly for keyboard to dismiss and text fields to commit their values
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             self.performCancelAction()
@@ -1470,6 +1582,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     FPFormsServiceManager.deleteFormLocally(form: form, ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId) { form, error in
                         DispatchQueue.main.async {
                             AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
+                            self.fpClearAllTableDrafts()
                             self.dismiss(isRefreshNeeded: true)
                         }
                     }
@@ -1490,6 +1603,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     style: .default,
                     andHandler: { (action) in
                         AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
+                        self.fpClearAllTableDrafts()
                         // Dismiss without saving - no refresh needed
                         self.dismiss(isRefreshNeeded: false)
                     },
@@ -1500,6 +1614,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
             } else {
                 // No changes detected - dismiss directly without alert or refresh
                 AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
+                self.fpClearAllTableDrafts()
                 // Dismiss without refresh since nothing changed
                 self.dismiss(isRefreshNeeded: false)
             }
@@ -1522,7 +1637,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         }
         self.navigationController?.dismiss(animated: true) {
             if isRefreshNeeded{
-                self.delegate?.formUpdated()
+                self.delegate?.formUpdated(completion: nil)
             }
         }
     }
@@ -1547,6 +1662,30 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
             }
         }
         return true
+    }
+
+    private func fpClearAllTableDrafts(formLocalId override: String? = nil) {
+        let tid = self.ticketId?.stringValue ?? "0"
+        let fid = override
+                  ?? FPFormDataHolder.shared.customForm?.sqliteId?.stringValue
+                  ?? FPFormDataHolder.shared.customForm?.localClientId
+                  ?? "0"
+        FPTableDraftDatabaseManager().deleteAllDraftsForForm(ticketId: tid, formLocalId: fid)
+    }
+
+    private func fpClearTableDraftsForSection(_ section: FPSectionDetails) {
+        let tableFields = section.fields.filter {
+            let t = $0.getUIType()
+            return t == .TABLE || t == .TABLE_RESTRICTED
+        }
+        guard !tableFields.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            for field in tableFields {
+                let sid = field.sqliteId?.int64Value
+                let oid = field.objectId?.stringValue
+                FPTableDraftDatabaseManager().deleteDraftsForField(fieldLocalId: sid, fieldId: oid)
+            }
+        }
     }
 }
 
@@ -1638,34 +1777,22 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
         }
     }
     
+    /// Presents file preview, downloading from server if needed
     fileprivate func handleFileMedia(_ ssMedia: SSMedia) {
-        let documentsUrl = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        var url = documentsUrl.appendingPathComponent(ssMedia.name)
-        
-        if fileManager.fileExists(atPath: url.path){
-            let documentInteractionController = UIDocumentInteractionController(url: url)
-            documentInteractionController.delegate = self
-            DispatchQueue.main.async {
-                documentInteractionController.presentPreview(animated: true)
-            }
-        } else if let serverUrl = ssMedia.serverUrl {
-            FPUtility.showHUDWithLoadingMessage()
-            FPUtility.downloadAnyData(from: serverUrl) { image  in
-                do {
-                    let documentDirectory = try self.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:false)
-                    let ext : String = URL.init(string: serverUrl)?.pathExtension ?? ""
-                    url = documentDirectory.appendingPathComponent("\(UUID().uuidString)_downloaded.\(ext)")
-                    try image?.write(to: url)
-                    let documentInteractionController = UIDocumentInteractionController(url: url)
-                    documentInteractionController.delegate = self
-                    DispatchQueue.main.async {
-                        documentInteractionController.presentPreview(animated: true)
-                    }
-                } catch{
-                    print(error)
-                }
-                FPUtility.hideHUD()
-            }
+        FPMedia.getPreviewFilePath(fileName: ssMedia.name, serverUrl: ssMedia.serverUrl) { [weak self] filePath in
+            guard let self = self, let filePath = filePath else { return }
+            
+            let fileUrl = URL(fileURLWithPath: filePath)
+            self.presentFilePreview(url: fileUrl)
+        }
+    }
+    
+    /// Presents file preview using UIDocumentInteractionController
+    private func presentFilePreview(url: URL) {
+        let documentInteractionController = UIDocumentInteractionController(url: url)
+        documentInteractionController.delegate = self
+        DispatchQueue.main.async {
+            documentInteractionController.presentPreview(animated: true)
         }
     }
     
@@ -2108,7 +2235,23 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
 //MARK: Attachments Helper
 
 extension FPFormViewController  {
+
+    func showSectionMediaLimitAlert(forSection sectionIndex: Int) {
+        let sectionName = FPFormDataHolder.shared.getSection(at: sectionIndex)?.displayName ?? ""
+        _ = FPUtility.showAlertController(
+            title: FPLocalizationHelper.localize("alert_dialog_title"),
+            message: FPLocalizationHelper.localizeWith(args: [FPFormDataHolder.sectionLocalMediaCap, sectionName], key: "msg_section_media_limit_reached"),
+            completion: nil
+        )
+    }
+
     func addAttachmentTouched(sender:UIView) {
+        let sectionIndex = attachmentIndex?.section ?? self.section
+        guard FPFormDataHolder.shared.canAddLocalMedia(toSection: sectionIndex) else {
+            showSectionMediaLimitAlert(forSection: sectionIndex)
+            return
+        }
+
         // UI test hook — mirror the pattern used across the host app
         // (Notes, Equipment, Deficiency, Billing): when
         // UI_TEST_ADD_ATTACHMENT_MODE=mock_file is set, skip the picker and
@@ -2395,6 +2538,10 @@ extension FPFormViewController: UIPickerViewDelegate {
 extension FPFormViewController:FPCollectionCellDelegate{
     func attachFileAtTable(coloumnIndex: Int, tableIndexPath: IndexPath, collectionIndexPath: IndexPath, value:String,key:String) {
         if !self.isAnalysed{
+            guard FPFormDataHolder.shared.canAddLocalMedia(toSection: collectionIndexPath.section) else {
+                showSectionMediaLimitAlert(forSection: collectionIndexPath.section)
+                return
+            }
             self.tableAttachementcoloumnKey = key
             self.tableAttachementcoloumnIndex = coloumnIndex;
             self.tableAttachementChildIndexPath = tableIndexPath
@@ -2403,6 +2550,7 @@ extension FPFormViewController:FPCollectionCellDelegate{
             attachmentView.parentViewController = self
             attachmentView.delegate = self
             attachmentView.attachmentValue = value
+            attachmentView.sectionIndexForCapCheck = collectionIndexPath.section
             attachmentView.showAttachmentPicker()
         }
     }
@@ -2422,8 +2570,8 @@ extension FPFormViewController: FPSignatureDelegate {
         if let index = attachmentIndex{
             do {
                 let documentDirectory = try fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:false)
-                let fileURL = documentDirectory.appendingPathComponent("\(Int.random(in: 999999..<9999999))_" + "image.png")
-                let imageData = image!.pngData()
+                let fileURL = documentDirectory.appendingPathComponent(FPUtility.generateImageFileName())
+                guard let image = image, let imageData = image.pngData() else { return }
                 fileManager.createFile(atPath: fileURL.path, contents: imageData, attributes: nil)
                 let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection:index.section, atIndex: index.row)
                 let media  = SSMedia(name: fileURL.lastPathComponent, mimeType: fileURL.fileMimeType(), filePath: fileURL.path, templateId: templateId, moduleType: .forms)
@@ -2477,41 +2625,57 @@ extension FPFormViewController: UIImagePickerControllerDelegate{
                     do{
                         let mediadata = try? Data(contentsOf: mediaURL)
                         let documentDirectory = try weakSelf?.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
-                        if let fileURL = documentDirectory?.appendingPathComponent("\(Int.random(in: 999999..<9999999)).mov"){
+                        if let fileURL = documentDirectory?.appendingPathComponent(FPUtility.generateVideoFileName()){
                             try? mediadata?.write(to: fileURL)
                             let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection: index.section , atIndex:index.row )
                             let media  = SSMedia(name: fileURL.lastPathComponent, mimeType: fileURL.fileMimeType(), filePath: fileURL.path, templateId: templateId, moduleType: .forms)
-                            FPFormDataHolder.shared.addFileAt(index:index, withMedia: media)
-                            weakSelf?.hasDataChanges = true
+                            if FPFormDataHolder.shared.canAddLocalMedia(toSection: index.section) {
+                                FPFormDataHolder.shared.addFileAt(index:index, withMedia: media)
+                                weakSelf?.hasDataChanges = true
+                            } else {
+                                DispatchQueue.main.async {
+                                    weakSelf?.showSectionMediaLimitAlert(forSection: index.section)
+                                }
+                            }
                         }
                     }catch let error{
                         print(error)
                     }
-                    
+
                 }else{
                     var chosenImage = info[UIImagePickerController.InfoKey.originalImage] as? UIImage
-                    if (chosenImage == nil) {
+                    if chosenImage == nil {
                         chosenImage = info[UIImagePickerController.InfoKey.editedImage] as? UIImage
                     }
-                    if picker.sourceType == .camera {
-                        UIImageWriteToSavedPhotosAlbum(chosenImage!, nil, nil,nil)
+                    // HEIC fallback: iOS 17+ / iOS 27 Beta may return nil for originalImage
+                    // when the camera captures in HEIC format. imageURL provides the raw file.
+                    if chosenImage == nil, let imageURL = info[UIImagePickerController.InfoKey.imageURL] as? URL {
+                        chosenImage = UIImage(contentsOfFile: imageURL.path)
                     }
-                    if (chosenImage != nil) {
-                        // Preserve EXIF metadata for camera captures
-                        let metadata = picker.sourceType == .camera ? info[.mediaMetadata] as? [String: Any] : nil
-                        guard let imageData = FPImageEXIFHelper.jpegData(from: chosenImage!, metadata: metadata, compressionQuality: 1.0) else { return }
-                        do {
-                            let documentDirectory = try weakSelf?.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
-                            if let fileURL = documentDirectory?.appendingPathComponent("\(Int.random(in: 999999..<9999999)).jpeg" ){
-                                try? imageData.write(to: fileURL)
-                                let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection: index.section , atIndex:index.row )
-                                let media  = SSMedia(name: fileURL.lastPathComponent, mimeType: fileURL.fileMimeType(), filePath: fileURL.path, templateId: templateId, moduleType: .forms)
+                    if picker.sourceType == .camera, let imageToSave = chosenImage {
+                        UIImageWriteToSavedPhotosAlbum(imageToSave, nil, nil, nil)
+                    }
+                    guard let chosenImage = chosenImage else { return }
+                    // Preserve EXIF metadata for camera captures
+                    let metadata = picker.sourceType == .camera ? info[.mediaMetadata] as? [String: Any] : nil
+                    guard let imageData = FPImageEXIFHelper.jpegData(from: chosenImage, metadata: metadata, compressionQuality: 1.0) else { return }
+                    do {
+                        let documentDirectory = try weakSelf?.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
+                        if let fileURL = documentDirectory?.appendingPathComponent(FPUtility.generateJPEGImageFileName()){
+                            try? imageData.write(to: fileURL)
+                            let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection: index.section , atIndex:index.row )
+                            let media  = SSMedia(name: fileURL.lastPathComponent, mimeType: fileURL.fileMimeType(), filePath: fileURL.path, templateId: templateId, moduleType: .forms)
+                            if FPFormDataHolder.shared.canAddLocalMedia(toSection: index.section) {
                                 FPFormDataHolder.shared.addFileAt(index:index, withMedia: media)
                                 weakSelf?.hasDataChanges = true
+                            } else {
+                                DispatchQueue.main.async {
+                                    weakSelf?.showSectionMediaLimitAlert(forSection: index.section)
+                                }
                             }
-                        } catch {
-                            print(error.localizedDescription)
                         }
+                    } catch {
+                        print(error.localizedDescription)
                     }
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
@@ -2528,7 +2692,13 @@ extension FPFormViewController: UIImagePickerControllerDelegate{
 extension FPFormViewController: PHPickerViewControllerDelegate{
     func showPHImagePickerController() {
         var configuration = PHPickerConfiguration(photoLibrary: PHPhotoLibrary.shared())
-        configuration.selectionLimit = 10
+        let sectionIndex = attachmentIndex?.section ?? self.section
+        if FPFormDataHolder.isSectionMediaLimitEnabled && FPFormDataHolder.sectionLocalMediaCap > 0 {
+            let remaining = FPFormDataHolder.sectionLocalMediaCap - FPFormDataHolder.shared.localMediaCount(inSection: sectionIndex)
+            configuration.selectionLimit = min(10, max(1, remaining))
+        } else {
+            configuration.selectionLimit = 10
+        }
         configuration.filter = .any(of: [.images, .videos])
         if isImageOnly{
             configuration.filter = .images
@@ -2550,6 +2720,7 @@ extension FPFormViewController: PHPickerViewControllerDelegate{
                 return
             }
             weakSelf?.attachmentIndex = nil
+
             _ = FPUtility.showHUDWithMessage(FPLocalizationHelper.localize("lbl_Adding_PhotosVideos"), detailText: "")
             let group = DispatchGroup()
             for result in results {
@@ -2559,7 +2730,7 @@ extension FPFormViewController: PHPickerViewControllerDelegate{
                         if let fileData = fileData{
                             do {
                                 let documentDirectory = try weakSelf?.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
-                                if let fileURL = documentDirectory?.appendingPathComponent("\(Int.random(in: 999999..<9999999)).mov"){
+                                if let fileURL = documentDirectory?.appendingPathComponent(FPUtility.generateVideoFileName()){
                                     try? fileData.write(to: fileURL)
                                     let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection: index.section , atIndex:index.row )
                                     let media  = SSMedia(name: fileURL.lastPathComponent, mimeType: fileURL.fileMimeType(), filePath: fileURL.path, templateId: templateId, moduleType: .forms)
@@ -2577,7 +2748,7 @@ extension FPFormViewController: PHPickerViewControllerDelegate{
                         if let imageData = phImgData{
                             do {
                                 let documentDirectory = try weakSelf?.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
-                                if let fileURL = documentDirectory?.appendingPathComponent("\(Int.random(in: 999999..<9999999)).jpeg" ){
+                                if let fileURL = documentDirectory?.appendingPathComponent(FPUtility.generateJPEGImageFileName()){
                                     try? imageData.write(to: fileURL)
                                     let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection: index.section , atIndex:index.row )
                                     let media  = SSMedia(name: fileURL.lastPathComponent, mimeType: fileURL.fileMimeType(), filePath: fileURL.path, templateId: templateId, moduleType: .forms)
@@ -2606,6 +2777,10 @@ extension  FPFormViewController: UIDocumentPickerDelegate{
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         if let index = attachmentIndex, controller.documentPickerMode == .import {
             attachmentIndex = nil
+            guard FPFormDataHolder.shared.canAddLocalMedia(toSection: index.section, count: urls.count) else {
+                showSectionMediaLimitAlert(forSection: index.section)
+                return
+            }
             weak var weakSelf:FPFormViewController? = self
             _ = FPUtility.showHUDWithMessage(FPLocalizationHelper.localize("lbl_AddingDocuments"), detailText:"")
             var arrNames = [String]()
@@ -2613,7 +2788,7 @@ extension  FPFormViewController: UIDocumentPickerDelegate{
                 let fileFullName = url.lastPathComponent.removingPercentEncoding?.replacingOccurrences(of: " ", with: "_") ?? ""
                 let paths = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)
                 let documentsPath = paths.first ?? ""
-                let filePath = (documentsPath as NSString).appendingPathComponent("\(Int.random(in: 999999..<9999999))_" + fileFullName)
+                let filePath = (documentsPath as NSString).appendingPathComponent(FPUtility.generateDocFileName(originalName: fileFullName))
                 let tempUrl = URL(fileURLWithPath: filePath)
                 let UTI = FPUTI(withExtension: tempUrl.pathExtension).rawValue
                 let fileExtension = FPMedia.getExtensionWith(fileName: filePath.components(separatedBy: "/").last ?? "")
@@ -2662,6 +2837,8 @@ extension FPFormViewController:  UIDocumentInteractionControllerDelegate {
     func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {
         return self
     }
+    
+
 }
 
 extension FPFormViewController:  FPDrawHelper{
@@ -2669,13 +2846,17 @@ extension FPFormViewController:  FPDrawHelper{
         if let index = attachmentIndex{
             do {
                 let documentDirectory = try fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
-                let fileURL = documentDirectory.appendingPathComponent("\(Int.random(in: 999999..<9999999)).png" )
+                let fileURL = documentDirectory.appendingPathComponent(FPUtility.generateImageFileName())
                 if let data = image.pngData() {
                     try? data.write(to: fileURL)
                 }
                 let templateId = FPFormDataHolder.shared.getFieldTemplateId(inSection: index.section , atIndex:index.row)
                 let media  = SSMedia(name: fileURL.lastPathComponent, mimeType: fileURL.fileMimeType(), filePath: fileURL.path, templateId: templateId, moduleType: .forms)
-                FPFormDataHolder.shared.addFileAt(index:index, withMedia: media)
+                if FPFormDataHolder.shared.canAddLocalMedia(toSection: index.section) {
+                    FPFormDataHolder.shared.addFileAt(index:index, withMedia: media)
+                } else {
+                    showSectionMediaLimitAlert(forSection: index.section)
+                }
                 DispatchQueue.main.async {
                     self.reloadCollectionAt(index: index)
                     self.attachmentIndex = nil
@@ -2690,7 +2871,8 @@ extension FPFormViewController:  FPDrawHelper{
 extension FPFormViewController: AttachmentPickerDelegate{
     
     func onMediaSave(mediaAdded: [SSMedia], mediaDeleted: [SSMedia]) {
-        let tableMedia = TableMedia(columnIndex: tableAttachementcoloumnIndex, key: tableAttachementcoloumnKey!, parentTableIndex: tableAttachementParentIndexPath, childTableIndex: tableAttachementChildIndexPath, mediaAdded: mediaAdded.filter({$0.id?.isEmpty ?? true}), mediaDeleted: mediaDeleted, formSessionId: FPFormDataHolder.shared.currentFormSessionId)
+        guard let columnKey = tableAttachementcoloumnKey else { return }
+        let tableMedia = TableMedia(columnIndex: tableAttachementcoloumnIndex, key: columnKey, parentTableIndex: tableAttachementParentIndexPath, childTableIndex: tableAttachementChildIndexPath, mediaAdded: mediaAdded.filter({$0.id?.isEmpty ?? true}), mediaDeleted: mediaDeleted, formSessionId: FPFormDataHolder.shared.currentFormSessionId)
         FPFormDataHolder.shared.updateTableFieldValue(media: tableMedia)
         hasDataChanges = true
         self.formTableView.reloadData()

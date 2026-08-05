@@ -194,3 +194,9 @@
 "lbl_Toggle_all_columns" = "Activar o desactivar todas las columnas";
 "lbl_Toggle_all_columns_hint" = "Cuando está activado, todos los interruptores de columna están encendidos. Cuando está desactivado, todos los interruptores de columna están apagados.";
 "lbl_showing_rows_format" = "Mostrando {shown} de {total} filas";
+"msg_restore_unsaved_changes" = "Tienes cambios sin guardar de una sesión anterior. ¿Te gustaría restaurarlos?";
+"Restore" = "Restaurar";
+"Discard" = "Descartar";
+"msg_table_autosave_hint" = "El guardado automático está activado. Si la aplicación se cierra inesperadamente mientras completa esta tabla, regrese aquí para restaurar sus datos.";
+
+"msg_section_media_limit_reached" = "Ha alcanzado el límite máximo de %d archivos para la sección '%@'.";

@@ -75,6 +75,9 @@
 "lbl_Attach_file" = "Joindre un fichier";
 "error_dialog_title" = "Erreur!";
 "alert_dialog_title" = "Alerte!";
+"msg_restore_unsaved_changes" = "Vous avez des modifications non enregistrées d'une session précédente. Souhaitez-vous les restaurer ?";
+"Restore" = "Restaurer";
+"Discard" = "Ignorer";
 "lbl_Permission_Denied" = "Permission refusée";
 "lbl_Permission_limited" = "Accès limité accordé";
 "lbl_Go_to_Settings" = "Aller aux paramètres";
@@ -194,3 +197,6 @@
 "lbl_Toggle_all_columns" = "Activer ou désactiver toutes les colonnes";
 "lbl_Toggle_all_columns_hint" = "Lorsqu'activé, tous les interrupteurs de colonne sont activés. Lorsque désactivé, tous les interrupteurs de colonne sont désactivés.";
 "lbl_showing_rows_format" = "Affichage de {shown} sur {total} rangées";
+"msg_table_autosave_hint" = "La sauvegarde automatique est activée. Si l'application se ferme inopinément pendant que vous remplissez ce tableau, revenez ici pour restaurer vos données.";
+
+"msg_section_media_limit_reached" = "Vous avez atteint la limite maximale de %d fichiers pour la section '%@'.";
