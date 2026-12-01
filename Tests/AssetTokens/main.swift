@@ -67,4 +67,23 @@ check(FPAssetTokens.lookup(scheduleTokens, source: "INSPECTION_SCHEDULE", entity
       "Stored short schedule token resolves the last inspection date")
 check(FPAssetTokens.lookup(scheduleTokens, source: "INSPECTION_SCHEDULE", entity: "1.next") == "03/15/2024",
       "Stored short schedule token resolves the next inspection date")
+let storedInspectionDate = "02/29/2024"
+for (pattern, expected) in [
+    ("MM/DD/YYYY", "02/29/2024"), ("DD/MM/YYYY", "29/02/2024"),
+    ("MM-DD-YYYY", "02-29-2024"), ("DD-MM-YYYY", "29-02-2024"),
+    ("YYYY-MM-DD", "2024-02-29"), ("DD MMM YYYY", "29 Feb 2024"),
+    ("MMM DD, YYYY", "Feb 29, 2024"), ("MMMM DD, YYYY", "February 29, 2024"),
+    ("MM/YYYY", "02/2024"), ("MMM YYYY", "Feb 2024"), ("MMMM YYYY", "February 2024"),
+    ("YYYY", "2024"), ("MMM", "Feb"), ("MMMM", "February"), ("MM.YYYY", "02.2024")
+] {
+    check(FPAssetTokens.displayDate(storedInspectionDate, pattern: pattern) == expected, "Web date format \(pattern)")
+}
+for pattern: String? in [nil, "", "custom", "YYYY-WW", "YYYYY", "----"] {
+    check(FPAssetTokens.displayDate(storedInspectionDate, pattern: pattern) == storedInspectionDate,
+          "Unsupported display format falls back to the full date")
+}
+check(FPAssetTokens.displayDate("2024-02-29", pattern: "YYYY-WW") == storedInspectionDate,
+      "A full ISO calendar date falls back to the current format")
+check(FPAssetTokens.displayDate("02/30/2024", pattern: "YYYY") == "02/30/2024",
+      "An invalid stored value remains visible")
 print("All \(checks) assertions passed")

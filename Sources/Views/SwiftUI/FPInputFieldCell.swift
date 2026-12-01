@@ -130,14 +130,29 @@ struct FPInputFieldCell: View {
     }
 
     private var textNumberAutoPopulateView: some View {
-        HStack(spacing: 4) {
+        let displayDate = !isInputFocused && fieldItem.isAssetAutoPopulateDate
+            ? fieldItem.assetAutoPopulateDateDisplay(fieldValue) : nil
+        let showsFormattedDate = displayDate != nil && displayDate != fieldValue
+        return HStack(spacing: 4) {
             TextField(fieldItem.getUIType() == .AUTO_POPULATE ? fieldItem.value ?? "" : fieldDisplayName, text: $fieldValue)
                 .focused($isInputFocused)
                 .withClearButton(text: $fieldValue, isFocused: Binding(get: { self.isInputFocused }, set: { self.isInputFocused = $0 }))
                 .padding(.horizontal, 8)
                 .font(.subheadline)
-                .foregroundStyle(Color("ZT-Black"))
+                .foregroundStyle(showsFormattedDate ? Color.clear : Color("ZT-Black"))
                 .frame(height: 50)
+                .overlay(alignment: .leading) {
+                    if showsFormattedDate, let displayDate {
+                        SwiftUI.Text(displayDate)
+                            .font(.subheadline)
+                            .foregroundStyle(Color("ZT-Black"))
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityValue(displayDate ?? fieldValue)
                 .autocorrectionDisabled(true)
                 .keyboardType(fieldItem.getDataType() == .NUMERICAL ? .decimalPad : .default)
                 .textInputAutocapitalization(fieldItem.scannable || fieldItem.getUIType() == .SCANNER ? .none : .sentences)

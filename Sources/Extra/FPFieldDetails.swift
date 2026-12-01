@@ -324,8 +324,18 @@ public class FPFieldDetails: NSObject {
         return attachmentColumns.contains(name)
     }
     
+    var isAssetAutoPopulateDate: Bool {
+        getUIType() == .AUTO_POPULATE && getDataType() == .DATE &&
+            FPAssetTokens.sources.contains(getOptionsDictionary()?["entityType"] as? String ?? "")
+    }
+
+    func assetAutoPopulateDateDisplay(_ value: String) -> String {
+        FPAssetTokens.displayDate(value, pattern: getOptionsDictionary()?["dateFormat"] as? String)
+    }
+
     var assetFormDisplayValue: String {
         guard let value, !value.isEmpty else { return "" }
+        if isAssetAutoPopulateDate { return assetAutoPopulateDateDisplay(value) }
         let options = getOptionsDictionary() ?? [:]
         let choices = (options["dropdownOptions"] ?? options["radioOptions"] ?? options["checkboxOptions"]) as? [[String: Any]] ?? []
         if !choices.isEmpty {

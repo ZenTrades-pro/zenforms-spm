@@ -424,7 +424,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
               let form = FPFormDataHolder.shared.customForm, form.formType == .individualAsset,
               let provider = ZenForms.assetTokenContextProvider else { return }
         let fields = (form.sections ?? []).filter { !$0.isReadOnly }.flatMap(\.fields).filter {
-            $0.getUIType() == .AUTO_POPULATE && !$0.readOnly &&
+            $0.getUIType() == .AUTO_POPULATE && (!$0.readOnly || $0.isAssetAutoPopulateDate) &&
             FPAssetTokens.sources.contains($0.getOptionsDictionary()?["entityType"] as? String ?? "")
         }
         guard !fields.isEmpty else { return }
@@ -436,11 +436,12 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                       FPFormDataHolder.shared.customForm === form, form.assetId == assetID,
                       !self.isBeingDismissed, self.navigationController?.isBeingDismissed != true else { return }
                 let tokens = FPAssetTokens.build(context)
-                for (field, saved) in initial where field.value == saved && !field.readOnly {
+                for (field, saved) in initial where field.value == saved && (!field.readOnly || field.isAssetAutoPopulateDate) {
                     guard let options = field.getOptionsDictionary(),
                           let source = options["entityType"] as? String,
                           let entity = options["entity"] as? String else { continue }
                     let value = FPAssetTokens.lookup(tokens, source: source, entity: entity)
+                    if field.isAssetAutoPopulateDate, value.isEmpty { continue }
                     if field.value != value { self.hasDataChanges = true }
                     field.value = value
                     NotificationCenter.default.post(name: FPAssetTokens.didFillField, object: field)

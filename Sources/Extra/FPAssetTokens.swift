@@ -164,6 +164,37 @@ public enum FPAssetTokens {
         return ""
     }
 
+    static func displayDate(_ storedValue: String, pattern: String?) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = utc
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = utc.timeZone
+        formatter.isLenient = false
+        formatter.dateFormat = "MM/dd/yyyy"
+        let currentDate = formatter.date(from: storedValue).flatMap {
+            formatter.string(from: $0) == storedValue ? $0 : nil
+        }
+        let alternateDate: Date?
+        if storedValue.count == 10 {
+            alternateDate = day(storedValue)
+        } else if storedValue.contains("T") || storedValue.wholeMatch(of: #/-?[0-9]{12,14}/#) != nil {
+            alternateDate = instant(storedValue)
+        } else {
+            alternateDate = nil
+        }
+        guard let date = currentDate ?? alternateDate else { return storedValue }
+
+        let pattern = pattern?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tokens = pattern.matches(of: #/D+|M+|Y+|[-/., ]+/#).map { String($0.output) }
+        let replacements = ["D": "d", "DD": "dd", "M": "M", "MM": "MM", "MMM": "MMM",
+                            "MMMM": "MMMM", "YY": "yy", "YYYY": "yyyy"]
+        if tokens.joined() == pattern, tokens.contains(where: { replacements[$0] != nil }),
+           tokens.allSatisfy({ replacements[$0] != nil || $0.allSatisfy { "-/., ".contains($0) } }) {
+            formatter.dateFormat = tokens.map { replacements[$0] ?? $0 }.joined()
+        }
+        return formatter.string(from: date)
+    }
+
     private static func format(_ date: Date, zone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.calendar = utc
