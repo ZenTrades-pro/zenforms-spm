@@ -62,8 +62,16 @@ public enum FPAssetTokens {
     }
 
     public static func lookup(_ tokens: [String: [String: String]], source: String, entity: String) -> String {
-        let key = source == "ASSET_CUSTOM_FIELD" ? entity.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : entity
-        return tokens[source]?[key] ?? ""
+        switch source {
+        case "ASSET_CUSTOM_FIELD":
+            let key = entity.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return tokens[source]?[key] ?? ""
+        case "INSPECTION_SCHEDULE":
+            let key = entity.hasPrefix("inspectionSchedule.") ? entity : "inspectionSchedule.\(entity)"
+            return tokens[source]?[key] ?? ""
+        default:
+            return tokens[source]?[entity] ?? ""
+        }
     }
 
     public static func schedules(asset: [String: Any], ticketAsset: [String: Any], today: String) -> [String: String] {
@@ -76,9 +84,9 @@ public enum FPAssetTokens {
             let id = text(record["scheduleId"])
             guard !id.isEmpty else { continue }
             let prefix = "inspectionSchedule.\(id)."
-            guard let visit = visits.first(where: { text($0["inspectionScheduleId"]) == id }) else {
-                if let last = day(record["lastInspectionDate"]) { result[prefix + "last"] = format(last, zone: utc.timeZone) }
-                if let next = day(record["nextInspectionDate"]) { result[prefix + "next"] = format(next, zone: utc.timeZone) }
+            guard let visit = visits.first(where: { text($0["inspectionScheduleId"] ?? $0["scheduleId"]) == id }) else {
+                if let last = inspectionDay(record["lastInspectionDate"]) { result[prefix + "last"] = format(last, zone: utc.timeZone) }
+                if let next = inspectionDay(record["nextInspectionDate"]) { result[prefix + "next"] = format(next, zone: utc.timeZone) }
                 continue
             }
             result[prefix + "last"] = format(current, zone: utc.timeZone)
@@ -89,8 +97,8 @@ public enum FPAssetTokens {
             let interval = months * Int(multiplier)
             var next: Date?
             if text(visit["recurrenceType"]) == "ANCHORED" {
-                guard let anchor = day(visit["anchorDate"]) else { continue }
-                let threshold = max(current, day(record["nextInspectionDate"]) ?? current)
+                guard let anchor = inspectionDay(visit["anchorDate"]) else { continue }
+                let threshold = max(current, inspectionDay(record["nextInspectionDate"]) ?? current)
                 let difference = utc.dateComponents([.month], from: anchor, to: threshold).month ?? 0
                 var slot = max(0, difference / interval)
                 while slot < 120001 {
@@ -130,6 +138,13 @@ public enum FPAssetTokens {
         formatter.isLenient = false
         guard let date = formatter.date(from: value), formatter.string(from: date) == value else { return nil }
         return date
+    }
+
+    private static func inspectionDay(_ raw: Any?) -> Date? {
+        let value = text(raw)
+        if let date = day(value) { return date }
+        guard Double(value) != nil, let date = instant(raw) else { return nil }
+        return utc.startOfDay(for: date)
     }
 
     private static func instant(_ raw: Any?) -> Date? {

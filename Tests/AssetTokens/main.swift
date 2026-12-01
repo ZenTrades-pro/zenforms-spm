@@ -46,3 +46,25 @@ for frequency: Any in [0, -1, 1.5, "invalid", NSNull()] {
     check(result["inspectionSchedule.1.next"] == "02/29/2024", "Invalid frequency defaults to one")
 }
 print("Additional edge cases passed; total assertions: \(checks)")
+
+let timestampAsset: [String: Any] = [
+    "inspectionDates": ["bySchedule": [
+        ["scheduleId": 1, "status": "ACTIVE", "lastInspectionDate": 1_706_659_200_000,
+         "nextInspectionDate": "1709164800000"]
+    ]]
+]
+let savedDates = FPAssetTokens.schedules(asset: timestampAsset, ticketAsset: [:], today: "2024-02-01")
+check(savedDates["inspectionSchedule.1.last"] == "01/31/2024", "Numeric last inspection date keeps its UTC calendar day")
+check(savedDates["inspectionSchedule.1.next"] == "02/29/2024", "String timestamp works for the next inspection date")
+let visitWithScheduleId: [String: Any] = [
+    "inspectionSchedules": [["scheduleId": 1, "status": "ACTIVE", "frequencyUnit": "MONTHLY"]]
+]
+let projectedDates = FPAssetTokens.schedules(asset: timestampAsset, ticketAsset: visitWithScheduleId, today: "2024-02-15")
+check(projectedDates["inspectionSchedule.1.last"] == "02/15/2024", "The scheduleId alias identifies the active visit")
+check(projectedDates["inspectionSchedule.1.next"] == "03/15/2024", "An active monthly visit projects the next inspection")
+let scheduleTokens = ["INSPECTION_SCHEDULE": projectedDates]
+check(FPAssetTokens.lookup(scheduleTokens, source: "INSPECTION_SCHEDULE", entity: "1.last") == "02/15/2024",
+      "Stored short schedule token resolves the last inspection date")
+check(FPAssetTokens.lookup(scheduleTokens, source: "INSPECTION_SCHEDULE", entity: "1.next") == "03/15/2024",
+      "Stored short schedule token resolves the next inspection date")
+print("All \(checks) assertions passed")
