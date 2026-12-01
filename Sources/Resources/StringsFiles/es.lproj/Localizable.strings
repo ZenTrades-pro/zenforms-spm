@@ -249,3 +249,5 @@
 "msg_no_grouped_asset_forms" = "Todavía no hay formularios de activos agrupados en este formulario.";
 
 "msg_open_asset_form_confirm" = "¿Abrir este formulario de activo? Se perderán los cambios no guardados en este formulario.";
+
+"lbl_open_existing_compliance_form" = "Abrir formulario existente";

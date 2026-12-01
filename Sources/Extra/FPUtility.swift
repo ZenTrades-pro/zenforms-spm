@@ -420,7 +420,7 @@ extension FPUtility {
         return alert
     }
     
-    class func showAlertController(title:String?, andMessage detail:String?, completion alertPresentCompletion: (()->Void)?, withPositiveAction positiveButton:String?, style positiveButtonStyle:UIAlertAction.Style, andHandler positiveHandler: ((UIAlertAction?)->Void)?, withNegativeAction negativeButton:String?, style negativeButtonStyle:UIAlertAction.Style, andHandler negativeHandler: ((UIAlertAction?)->Void)?) -> UIAlertController {
+    class func showAlertController(title:String?, andMessage detail:String?, completion alertPresentCompletion: (()->Void)?, withPositiveAction positiveButton:String?, style positiveButtonStyle:UIAlertAction.Style, andHandler positiveHandler: ((UIAlertAction?)->Void)?, withNegativeAction negativeButton:String?, style negativeButtonStyle:UIAlertAction.Style, andHandler negativeHandler: ((UIAlertAction?)->Void)?, positiveActionColor: UIColor? = nil) -> UIAlertController {
         let alert = UIAlertController(title: title, message:detail, preferredStyle:.alert)
         
         if let positiveButton = positiveButton{
@@ -437,6 +437,9 @@ extension FPUtility {
             alert.addAction(cancel)
         }
         alert.applyLegacyActionSheetStyle()
+        if let positiveActionColor, positiveButton != nil {
+            alert.actions.first?.setValue(positiveActionColor, forKey: "titleTextColor")
+        }
         self.topViewController()?.present(alert, animated:true, completion:alertPresentCompletion)
         return alert
     }
@@ -673,12 +676,11 @@ extension FPUtility {
         if let conflict = error as NSError?, conflict.domain == FPFormsServiceManager.assetTypeConflictDomain,
            let id = conflict.userInfo["existingAssetTypeFormId"] as? String,
            let ticketId = conflict.userInfo["ticketId"] as? NSNumber {
-            // Not an error for the user: tell them, then open the form that already exists.
             DispatchQueue.main.async {
                 _ = showAlertController(title: nil, andMessage: conflict.localizedDescription, completion: nil,
-                    withPositiveAction: FPLocalizationHelper.localize("OK"), style: .default,
+                    withPositiveAction: FPLocalizationHelper.localize("lbl_open_existing_compliance_form"), style: .default,
                     andHandler: { _ in ZenForms.openExistingAssetTypeForm?(id, ticketId) },
-                    withNegativeAction: nil, style: .cancel, andHandler: nil)
+                    withNegativeAction: FPLocalizationHelper.localize("Cancel"), style: .cancel, andHandler: nil, positiveActionColor: .label)
             }
             return
         }

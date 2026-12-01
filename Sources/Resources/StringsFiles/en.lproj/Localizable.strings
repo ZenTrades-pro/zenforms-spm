@@ -249,3 +249,5 @@
 "msg_no_grouped_asset_forms" = "No asset forms are grouped under this form yet.";
 
 "msg_open_asset_form_confirm" = "Open this asset form? Changes not saved in this form will be lost.";
+
+"lbl_open_existing_compliance_form" = "Open Existing Form";
