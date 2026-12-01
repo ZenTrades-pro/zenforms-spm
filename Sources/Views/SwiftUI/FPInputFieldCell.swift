@@ -142,9 +142,7 @@ struct FPInputFieldCell: View {
                 .keyboardType(fieldItem.getDataType() == .NUMERICAL ? .decimalPad : .default)
                 .textInputAutocapitalization(fieldItem.scannable || fieldItem.getUIType() == .SCANNER ? .none : .sentences)
                 .onChange(of: fieldValue) { newValue in
-                    if !fieldItem.scannable {
-                        onFieldInputChanged?(sectionIndex, fieldIndex, nil, normalizedInput(newValue), nil, isSectionDuplicationField)
-                    }
+                    onFieldInputChanged?(sectionIndex, fieldIndex, nil, normalizedInput(newValue), nil, isSectionDuplicationField)
                 }
                 .onChange(of: isInputFocused) { isFocused in
                     if !isFocused {
