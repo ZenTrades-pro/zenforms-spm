@@ -41,7 +41,8 @@ final class FPAssetFormTableViewController: UITableViewController {
             let header = column["displayName"] as? String
             return Column(name: name, header: header.flatMap { $0.isEmpty ? nil : $0 } ?? name)
         }
-        let serialIndex = visibleColumns.firstIndex { Self.isSerialNumber($0.name) }
+        let serialIndex = visibleColumns.firstIndex { $0.name == "serial_number" }
+            ?? visibleColumns.firstIndex { Self.isSerialNumber($0.name) }
             ?? visibleColumns.firstIndex { Self.isSerialNumber($0.header) }
         if let serialIndex {
             serialNumberColumn = visibleColumns.remove(at: serialIndex)
