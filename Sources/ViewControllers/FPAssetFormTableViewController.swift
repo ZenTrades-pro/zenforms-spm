@@ -62,7 +62,6 @@ final class FPAssetFormTableViewController: UITableViewController {
             label.font = .preferredFont(forTextStyle: .body)
             tableView.backgroundView = label
         }
-        tableView.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(showFullRow(_:))))
     }
 
     @objc private func close() {
@@ -106,16 +105,6 @@ final class FPAssetFormTableViewController: UITableViewController {
         cell.contentConfiguration = content
         cell.accessoryType = Self.formId(row) == nil ? .none : .disclosureIndicator
         return cell
-    }
-
-    @objc private func showFullRow(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began,
-              let indexPath = tableView.indexPathForRow(at: gesture.location(in: tableView)),
-              let row = rows[safe: indexPath.row] else { return }
-        let message = columns.map { "\($0.header): \(text(row, $0))" }.joined(separator: "\n\n")
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: FPLocalizationHelper.localize("OK"), style: .default))
-        present(alert, animated: true)
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
