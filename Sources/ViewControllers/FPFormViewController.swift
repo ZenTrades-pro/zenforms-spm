@@ -424,8 +424,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
               let form = FPFormDataHolder.shared.customForm, form.formType == .individualAsset,
               let provider = ZenForms.assetTokenContextProvider else { return }
         // Auto-populate fields are saved with readOnly = true (the user can't type in them), so
-        // readOnly must not exclude them: that left every non-date asset token blank. A user's
-        // own edit is still kept by the `field.value == saved` check below.
+        // readOnly must not exclude them: that left every non-date asset token blank. A value that
+        // changes while the asset loads is still kept by the `field.value == saved` check below.
         let fields = (form.sections ?? []).filter { !$0.isReadOnly }.flatMap(\.fields).filter {
             $0.getUIType() == .AUTO_POPULATE &&
             FPAssetTokens.sources.contains($0.getOptionsDictionary()?["entityType"] as? String ?? "")
