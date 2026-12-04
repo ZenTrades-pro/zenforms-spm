@@ -117,7 +117,7 @@
 "msg_chart_Dataset_noblank_name" = "Asegúrese de que el nombre de cada conjunto de datos no esté en blanco.";
 "msg_chart_delete_dataset_confrm" = "Quieres eliminar el conjunto de datos ";
 "msg_chart_valid_dataset_value" = "El valor del conjunto de datos debe ser un número válido.\nIngrese un número válido.";
-"msg_form_updated_other_tech_pull_first" = "%@ ha sido actualizado por otros técnicos, por lo que es necesario extraerlo del servidor";
+"msg_form_updated_other_tech_pull_first" = "%@ fue actualizado por otro técnico o dispositivo. Tus cambios sin guardar en esta sección se reemplazarán con la versión más reciente del servidor.";
 "msg_select_reasons_all_deficiencies" = "Por favor seleccione los motivos de todas las deficiencias.";
 "msg_are_sure_data_lost" = "¿Está seguro? Los datos no guardados se perderían";
 "msg_are_sure_upload_in_progress" = "¿Está seguro? Los datos no guardados se perderían, y los archivos adjuntos que aún se están cargando no quedarán vinculados a este formulario";

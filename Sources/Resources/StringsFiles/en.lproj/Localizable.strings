@@ -117,7 +117,7 @@
 "msg_chart_Dataset_noblank_name" = "Please make sure every dataset name should be not blank.";
 "msg_chart_delete_dataset_confrm" = "Do you want to delete dataset ";
 "msg_chart_valid_dataset_value" = "Dataset value must be valid number.\nPlease enter valid number.";
-"msg_form_updated_other_tech_pull_first" = "%@ has been updated by other technicians, so it is required to pull from server";
+"msg_form_updated_other_tech_pull_first" = "%@ was updated by another technician or device. Your unsaved changes to this section will be replaced with the latest version from the server.";
 "msg_select_reasons_all_deficiencies" = "Please select reasons for all the deficiencies";
 "msg_are_sure_data_lost" = "Are you sure? Unsaved data would be lost";
 "msg_are_sure_upload_in_progress" = "Are you sure? Unsaved data would be lost, and any attachments still uploading won't be linked to this form";

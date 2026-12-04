@@ -134,7 +134,7 @@
 "msg_chart_Dataset_noblank_name" = "Veuillez vous assurer que le nom de chaque ensemble de données ne soit pas vide.";
 "msg_chart_delete_dataset_confrm" = "Voulez-vous supprimer l'ensemble de données ";
 "msg_chart_valid_dataset_value" = "La valeur de l'ensemble de données doit être un nombre valide.\nVeuillez entrer un nombre valide.";
-"msg_form_updated_other_tech_pull_first" = "%@ a été mis à jour par d'autres techniciens, il est donc nécessaire de récupérer depuis le serveur";
+"msg_form_updated_other_tech_pull_first" = "%@ a été mis à jour par un autre technicien ou appareil. Vos modifications non enregistrées dans cette section seront remplacées par la version la plus récente du serveur.";
 "msg_select_reasons_all_deficiencies" = "Veuillez sélectionner les raisons pour toutes les déficiences";
 "msg_are_sure_data_lost" = "Êtes-vous sûr? Les données non sauvegardées seraient perdues";
 "msg_are_sure_upload_in_progress" = "Êtes-vous sûr? Les données non sauvegardées seraient perdues, et les pièces jointes encore en téléversement ne seront pas liées à ce formulaire";
