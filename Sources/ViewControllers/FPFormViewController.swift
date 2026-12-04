@@ -2097,42 +2097,145 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         return FPLocalizationHelper.localize(key)
     }
 
+    /// A table whose autosaved draft holds rows that are not in the form. Cancel deletes that draft.
+    private struct FPPendingTableDraft {
+        let name: String
+        let rows: Int
+    }
+
+    /// Cancel message that names the tables whose unsaved rows Cancel would delete. The upload-in-progress
+    /// message and the generic message are kept when no table has unsaved rows.
+    private func fp_cancelConfirmationMessage(pending: [FPPendingTableDraft]) -> String {
+        guard !pending.isEmpty, fpUploadStatusScope == nil else { return fp_cancelConfirmationMessage() }
+        // "1 row" has its own key (`<key>_single`) so the text reads in the singular.
+        func text(_ table: FPPendingTableDraft, key: String) -> String {
+            table.rows == 1
+                ? String(format: FPLocalizationHelper.localize("\(key)_single"), table.name)
+                : String(format: FPLocalizationHelper.localize(key), table.name, table.rows)
+        }
+        var lines: [String]
+        if pending.count == 1, let table = pending.first {
+            lines = [text(table, key: "msg_cancel_table_rows_one")]
+        } else {
+            lines = [String(format: FPLocalizationHelper.localize("msg_cancel_table_rows_other"), pending.count)]
+            lines += pending.prefix(2).map { text($0, key: "msg_cancel_table_rows_item") }
+            if pending.count > 2 {
+                lines.append(String(format: FPLocalizationHelper.localize("msg_cancel_table_rows_more"), pending.count - 2))
+            }
+        }
+        return lines.joined(separator: "\n") + "\n\n" + FPLocalizationHelper.localize("msg_cancel_table_rows_loss")
+    }
+
+    /// Finds the tables in `sections` whose draft has filled rows that differ from the table value in the form.
+    /// Calls `completion` on the main queue, in form order.
+    private func fp_fetchPendingTableDrafts(sections: [FPSectionDetails], completion: @escaping ([FPPendingTableDraft]) -> Void) {
+        var targets: [(name: String, sid: Int64?, oid: String?, saved: String)] = []
+        for section in sections {
+            let tables = section.fields.filter {
+                let type = $0.getUIType()
+                return type == .TABLE || type == .TABLE_RESTRICTED
+            }
+            let sectionName = [section.displayName, section.name].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            for field in tables {
+                var name = sectionName
+                if tables.count > 1 || name.isEmpty,
+                   let fieldName = [field.displayName, field.name].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
+                    name = name.isEmpty ? fieldName : "\(name) – \(fieldName)"
+                }
+                targets.append((name, field.sqliteId?.int64Value, field.objectId?.stringValue, field.value ?? ""))
+            }
+        }
+        guard !targets.isEmpty else { completion([]); return }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var found: [Int: FPPendingTableDraft] = [:]
+        for (index, target) in targets.enumerated() {
+            group.enter()
+            FPTableDraftDatabaseManager().fetchDraftByMultiPath(draftKey: "", fieldLocalId: target.sid, fieldId: target.oid) { draft in
+                defer { group.leave() }
+                guard let draft, !draft.isEmpty else { return }
+                let draftRows = Self.fpFilledTableRows(draft)
+                guard !draftRows.isEmpty,
+                      Self.fpTableRowsJSON(draftRows) != Self.fpTableRowsJSON(Self.fpFilledTableRows(target.saved)) else { return }
+                lock.lock()
+                found[index] = FPPendingTableDraft(name: target.name, rows: draftRows.count)
+                lock.unlock()
+            }
+        }
+        group.notify(queue: .main) {
+            completion(found.keys.sorted().compactMap { found[$0] })
+        }
+    }
+
+    /// Table rows without local/server ids, leaving out rows where nothing was filled in.
+    private static func fpFilledTableRows(_ json: String) -> [[String: Any]] {
+        json.getArray().compactMap { row -> [String: Any]? in
+            var row = row
+            row.removeValue(forKey: "__localId__")
+            row.removeValue(forKey: "__id__")
+            let filled = row.values.contains { value in
+                switch value {
+                case let string as String: return !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                case is NSNull: return false
+                case let array as [Any]: return !array.isEmpty
+                case let dict as [String: Any]: return !dict.isEmpty
+                default: return true
+                }
+            }
+            return filled ? row : nil
+        }
+    }
+
+    private static func fpTableRowsJSON(_ rows: [[String: Any]]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: rows, options: .sortedKeys) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
     private func performCancelAction() {
         if(isNew && !isFromHistory){
-            _ = FPUtility.showAlertController(title: FPLocalizationHelper.localize("alert_dialog_title"), andMessage: fp_cancelConfirmationMessage(), completion: nil, withPositiveAction: FPLocalizationHelper.localize("Yes"), style: .default, andHandler: { (action) in
-                if let form = FPFormDataHolder.shared.customForm, let _ = form.sqliteId{
-                    FPFormsServiceManager.deleteFormLocally(form: form, ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId) { form, error in
-                        DispatchQueue.main.async {
-                            AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
-                            self.fpClearAllTableDrafts()
-                            self.dismiss(isRefreshNeeded: true)
+            fp_fetchPendingTableDrafts(sections: FPFormDataHolder.shared.getFormSectionsWithHidden()) { [weak self] pending in
+                guard let self else { return }
+                _ = FPUtility.showAlertController(title: FPLocalizationHelper.localize("alert_dialog_title"), andMessage: self.fp_cancelConfirmationMessage(pending: pending), completion: nil, withPositiveAction: FPLocalizationHelper.localize("Yes"), style: .default, andHandler: { (action) in
+                    if let form = FPFormDataHolder.shared.customForm, let _ = form.sqliteId{
+                        FPFormsServiceManager.deleteFormLocally(form: form, ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId) { form, error in
+                            DispatchQueue.main.async {
+                                AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
+                                self.fpClearAllTableDrafts()
+                                self.dismiss(isRefreshNeeded: true)
+                            }
                         }
+                    }else{
+                        AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
+                        self.dismiss(isRefreshNeeded: true)
                     }
-                }else{
-                    AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
-                    self.dismiss(isRefreshNeeded: true)
-                }
-            }, withNegativeAction: FPLocalizationHelper.localize("Cancel"), style: .default, andHandler: nil)
+                }, withNegativeAction: FPLocalizationHelper.localize("Cancel"), style: .default, andHandler: nil)
+            }
         }else{
             // For existing forms, check if there are unsaved changes
             if FPFormDataHolder.shared.hasFormChanged() {
-                // Show alert about unsaved changes
-                _ = FPUtility.showAlertController(
-                    title: FPLocalizationHelper.localize("alert_dialog_title"),
-                    andMessage: fp_cancelConfirmationMessage(),
-                    completion: nil,
-                    withPositiveAction: FPLocalizationHelper.localize("Yes"),
-                    style: .default,
-                    andHandler: { (action) in
-                        AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
-                        self.fpClearTableDraftsKeepingUnsyncedSections()
-                        // Dismiss without saving - no refresh needed
-                        self.dismiss(isRefreshNeeded: false)
-                    },
-                    withNegativeAction: FPLocalizationHelper.localize("Cancel"),
-                    style: .default,
-                    andHandler: nil
-                )
+                // Only sections with a server id lose their drafts on Cancel (fpClearTableDraftsKeepingUnsyncedSections).
+                let clearedSections = FPFormDataHolder.shared.getFormSections().filter { $0.objectId != nil }
+                fp_fetchPendingTableDrafts(sections: clearedSections) { [weak self] pending in
+                    guard let self else { return }
+                    // Show alert about unsaved changes
+                    _ = FPUtility.showAlertController(
+                        title: FPLocalizationHelper.localize("alert_dialog_title"),
+                        andMessage: self.fp_cancelConfirmationMessage(pending: pending),
+                        completion: nil,
+                        withPositiveAction: FPLocalizationHelper.localize("Yes"),
+                        style: .default,
+                        andHandler: { (action) in
+                            AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
+                            self.fpClearTableDraftsKeepingUnsyncedSections()
+                            // Dismiss without saving - no refresh needed
+                            self.dismiss(isRefreshNeeded: false)
+                        },
+                        withNegativeAction: FPLocalizationHelper.localize("Cancel"),
+                        style: .default,
+                        andHandler: nil
+                    )
+                }
             } else {
                 // No changes detected - dismiss directly without alert or refresh
                 AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)

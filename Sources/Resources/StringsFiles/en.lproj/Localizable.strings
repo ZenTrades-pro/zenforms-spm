@@ -251,3 +251,12 @@
 "msg_open_asset_form_confirm" = "Open this asset form? Changes not saved in this form will be lost.";
 
 "lbl_open_existing_compliance_form" = "Open Existing Form";
+
+/* Cancel prompt: tables whose unsaved rows Cancel deletes */
+"msg_cancel_table_rows_one" = "%1$@ has %2$d table rows that were never saved.";
+"msg_cancel_table_rows_one_single" = "%@ has 1 table row that was never saved.";
+"msg_cancel_table_rows_other" = "%d tables have rows that were never saved:";
+"msg_cancel_table_rows_item" = "• %1$@ (%2$d rows)";
+"msg_cancel_table_rows_item_single" = "• %@ (1 row)";
+"msg_cancel_table_rows_more" = "+ %d more";
+"msg_cancel_table_rows_loss" = "If you cancel, these rows and any other unsaved changes will be permanently lost.";
