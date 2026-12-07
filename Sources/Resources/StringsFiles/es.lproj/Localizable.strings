@@ -117,7 +117,7 @@
 "msg_chart_Dataset_noblank_name" = "Asegúrese de que el nombre de cada conjunto de datos no esté en blanco.";
 "msg_chart_delete_dataset_confrm" = "Quieres eliminar el conjunto de datos ";
 "msg_chart_valid_dataset_value" = "El valor del conjunto de datos debe ser un número válido.\nIngrese un número válido.";
-"msg_form_updated_other_tech_pull_first" = "%@ ha sido actualizado por otros técnicos, por lo que es necesario extraerlo del servidor";
+"msg_form_updated_other_tech_pull_first" = "%@ fue actualizado por otro técnico o dispositivo. Tus cambios sin guardar en esta sección se reemplazarán con la versión más reciente del servidor.";
 "msg_select_reasons_all_deficiencies" = "Por favor seleccione los motivos de todas las deficiencias.";
 "msg_are_sure_data_lost" = "¿Está seguro? Los datos no guardados se perderían";
 "msg_are_sure_upload_in_progress" = "¿Está seguro? Los datos no guardados se perderían, y los archivos adjuntos que aún se están cargando no quedarán vinculados a este formulario";
@@ -249,3 +249,14 @@
 "msg_no_grouped_asset_forms" = "Todavía no hay formularios de activos agrupados en este formulario.";
 
 "msg_open_asset_form_confirm" = "¿Abrir este formulario de activo? Se perderán los cambios no guardados en este formulario.";
+
+"lbl_open_existing_compliance_form" = "Abrir formulario existente";
+
+/* Cancel prompt: tables whose unsaved rows Cancel deletes */
+"msg_cancel_table_rows_one" = "%1$@ tiene %2$d filas de tabla que nunca se guardaron.";
+"msg_cancel_table_rows_one_single" = "%@ tiene 1 fila de tabla que nunca se guardó.";
+"msg_cancel_table_rows_other" = "%d tablas tienen filas que nunca se guardaron:";
+"msg_cancel_table_rows_item" = "• %1$@ (%2$d filas)";
+"msg_cancel_table_rows_item_single" = "• %@ (1 fila)";
+"msg_cancel_table_rows_more" = "+ %d más";
+"msg_cancel_table_rows_loss" = "Si cancelas, estas filas y cualquier otro cambio sin guardar se perderán permanentemente.";
