@@ -472,11 +472,12 @@ extension FPUtility {
     /// FPDatadogWrapper → ZenFormsLogDelegate → DatadogWrapper pipeline the app already
     /// uses for DB errors), so a failed write leaves a real trace instead of only a local
     /// `print` — see the silent-0-byte-upload fix this supports.
-    class func logMediaWriteFailure(_ error: Error, context: String) {
+    class func logMediaWriteFailure(_ error: Error, context: String, attributes: [String: Any]? = nil) {
         let loggerModal = FPLoggerModal()
         loggerModal.serviceName = FPLogServiceName.database.rawValue
         loggerModal.loggerName = FPLoggerNames.customForms
         loggerModal.message = "Media write failed (\(context)): \(error.localizedDescription)"
+        loggerModal.attributes = attributes
         loggerModal.error = error
         FPDatadogWrapper.shared.sendErrorLog(loggerModal)
     }
