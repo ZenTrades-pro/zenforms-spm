@@ -81,6 +81,8 @@ class FPEditRowViewController: UIViewController, UINavigationControllerDelegate 
     private var rowAutofillIsViewOnly = false
     private var rowAutofillBaseBottomInset: CGFloat?
     private var rowAutofillColumnsInFlight: [FPTableAutofillFieldContext] = []
+    /// The row and bulk "apply to all" toggles from just before the last row autofill Fill, for the toast's Undo.
+    private var rowAutofillUndoSnapshot: (rowIndex: Int, row: Rows, applyToAll: [String: Bool])?
     private weak var rowAutofillNavBarButton: UIButton?
 
     // Same UserDefaults key `UserDefaults.isAIFeaturesEnabled` reads/writes (see
@@ -892,6 +894,9 @@ extension FPEditRowViewController {
             },
             onApply: { [weak self] candidates in
                 self?.applyRowAutofillCandidates(candidates)
+            },
+            onUndo: { [weak self] in
+                self?.undoRowAutofill()
             }
         )
         coordinator.allowsPhotoCapture = false
@@ -1101,6 +1106,9 @@ extension FPEditRowViewController {
     private func applyRowAutofillCandidates(_ candidates: [ZTAutofillCandidate]) {
         autofillLog("[AUTOFILL] row applying \(candidates.count) accepted candidate(s) to row \(currentRowNo)")
         guard !candidates.isEmpty else { return }
+        if let row = tableComponent?.rows?[safe: currentRowNo] {
+            rowAutofillUndoSnapshot = (currentRowNo, row, columnApplyToAllByKey)
+        }
 
         for candidate in candidates {
             guard let ctx = rowAutofillColumnsInFlight.first(where: { $0.column.key == candidate.id }) else { continue }
@@ -1116,6 +1124,23 @@ extension FPEditRowViewController {
             updateRow(with: updated)
         }
 
+        tblRows.reloadData()
+        if isBulkEditMode {
+            syncMasterToggleState()
+        }
+    }
+
+    /// The toast's Undo: puts the whole row back (auto-calculated columns included) and,
+    /// in bulk mode, the "apply to all" toggles Fill switched on.
+    private func undoRowAutofill() {
+        guard let snapshot = rowAutofillUndoSnapshot else { return }
+        rowAutofillUndoSnapshot = nil
+        autofillLog("[AUTOFILL] row undo — restoring row \(snapshot.rowIndex)")
+        guard let rows = tableComponent?.rows, rows.indices.contains(snapshot.rowIndex) else { return }
+        tableComponent?.rows?[snapshot.rowIndex] = snapshot.row
+        if isBulkEditMode {
+            columnApplyToAllByKey = snapshot.applyToAll
+        }
         tblRows.reloadData()
         if isBulkEditMode {
             syncMasterToggleState()
@@ -1193,6 +1218,9 @@ extension FPEditRowViewController {
         let bannerView = ZTFormAutofillAppliedBannerView(coordinator: coordinator)
         let wrapped = AnyView(bannerView.padding(.horizontal, 16).padding(.bottom, 12))
         let hostController = UIHostingController(rootView: wrapped)
+        // Only leading/trailing/bottom are pinned, so without this the host has 0 height
+        // and taps on the toast's Undo and thumbs fall through to the form underneath.
+        hostController.sizingOptions = .intrinsicContentSize
         hostController.view.backgroundColor = .clear
         hostController.view.translatesAutoresizingMaskIntoConstraints = false
 

@@ -207,6 +207,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     /// under normal UI interaction, but writes target this captured value regardless, so
     /// autofill can never land in whatever section happens to be current at apply time.
     private var sectionAutofillTargetSection: Int = 0
+    /// Field values from just before the last section autofill Fill, so the toast's Undo can put them back.
+    private var sectionAutofillUndoSnapshot: (section: Int, entries: [(row: Int, value: String, reasons: String, isRadio: Bool)])?
     var pickerView: UIPickerView?
     var isAnalysed: Bool = false
     var isPreviousForm: Bool = false
@@ -4454,6 +4456,9 @@ extension FPFormViewController {
             },
             onApply: { [weak self] candidates in
                 self?.applySectionAutofillCandidates(candidates)
+            },
+            onUndo: { [weak self] in
+                self?.undoSectionAutofill()
             }
         )
         coordinator.allowsPhotoCapture = false
@@ -4744,6 +4749,7 @@ extension FPFormViewController {
     private func applySectionAutofillCandidates(_ candidates: [ZTAutofillCandidate]) {
         autofillLog("[AUTOFILL] applying \(candidates.count) accepted candidate(s) to section \(sectionAutofillTargetSection): \(candidates.map { "\($0.label)=\($0.value)" })")
         var touchedRows: [IndexPath] = []
+        var undoEntries: [(row: Int, value: String, reasons: String, isRadio: Bool)] = []
         for candidate in candidates {
             guard let rowIndex = sectionAutofillRowIndexByCandidateId[candidate.id] else {
                 autofillLog("[AUTOFILL] WARNING — accepted candidate \"\(candidate.label)\" has no known row index, skipping write")
@@ -4758,6 +4764,9 @@ extension FPFormViewController {
             // updateRowWith(reasons:value:...) — pass the field's existing `reasons` JSON
             // through unchanged so only the selected segment value changes.
             let fieldContext = sectionAutofillFieldsInFlight.first { $0.field.templateId == candidate.id }
+            if let current = FPFormDataHolder.shared.getRowForSection(sectionAutofillTargetSection, at: rowIndex) {
+                undoEntries.append((rowIndex, current.value ?? "", current.reasons ?? "", fieldContext?.uiType == .BUTTON_RADIO))
+            }
             if fieldContext?.uiType == .BUTTON_RADIO {
                 FPFormDataHolder.shared.updateRowWith(
                     reasons: fieldContext?.field.reasons ?? "",
@@ -4771,6 +4780,7 @@ extension FPFormViewController {
             touchedRows.append(IndexPath(row: rowIndex, section: 0))
         }
         guard !touchedRows.isEmpty else { return }
+        sectionAutofillUndoSnapshot = (sectionAutofillTargetSection, undoEntries)
         hasDataChanges = true
         // Only refresh the table if the target section is still the one on screen — if the
         // user somehow navigated away mid-flow, the data is already written correctly, but
@@ -4778,6 +4788,22 @@ extension FPFormViewController {
         // render correctly whenever they come back to the target section.
         guard sectionAutofillTargetSection == self.section else { return }
         safeReloadRows(touchedRows)
+    }
+
+    /// The toast's Undo: writes back the values the last Fill replaced, through the same setters Fill used.
+    private func undoSectionAutofill() {
+        guard let snapshot = sectionAutofillUndoSnapshot else { return }
+        sectionAutofillUndoSnapshot = nil
+        autofillLog("[AUTOFILL] undo — restoring \(snapshot.entries.count) field(s) in section \(snapshot.section)")
+        for entry in snapshot.entries {
+            if entry.isRadio {
+                FPFormDataHolder.shared.updateRowWith(reasons: entry.reasons, value: entry.value, inSection: snapshot.section, atIndex: entry.row)
+            } else {
+                FPFormDataHolder.shared.updateRowWith(value: entry.value, inSection: snapshot.section, atIndex: entry.row)
+            }
+        }
+        guard snapshot.section == self.section else { return }
+        safeReloadRows(snapshot.entries.map { IndexPath(row: $0.row, section: 0) })
     }
 
     // Same UserDefaults key `UserDefaults.isAIFeaturesEnabled` (crm/Extension + UserDefaults.swift)
@@ -4855,6 +4881,9 @@ extension FPFormViewController {
         let bannerView = ZTFormAutofillAppliedBannerView(coordinator: coordinator)
         let wrapped = AnyView(bannerView.padding(.horizontal, 16).padding(.bottom, 12))
         let hostController = UIHostingController(rootView: wrapped)
+        // Only leading/trailing/bottom are pinned, so without this the host has 0 height
+        // and taps on the toast's Undo and thumbs fall through to the form underneath.
+        hostController.sizingOptions = .intrinsicContentSize
         hostController.view.backgroundColor = .clear
         hostController.view.translatesAutoresizingMaskIntoConstraints = false
 
