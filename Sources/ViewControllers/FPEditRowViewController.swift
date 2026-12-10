@@ -1233,6 +1233,16 @@ extension FPEditRowViewController {
         ])
         hostController.didMove(toParent: self)
         rowAutofillBannerHostController = hostController
+        // The host is sized to its content, and when no toast shows that is still a clear
+        // strip of bottom padding that would swallow taps (in bulk edit it sat over the
+        // review panel's Fill button). Only take touches while a toast is up.
+        hostController.view.isUserInteractionEnabled = false
+        coordinator.$feedbackToastState
+            .receive(on: RunLoop.main)
+            .sink { [weak hostController] toast in
+                hostController?.view.isUserInteractionEnabled = toast != nil
+            }
+            .store(in: &rowAutofillCancellables)
     }
 
     private func presentRowAutofillOnboardingIfNeeded() {

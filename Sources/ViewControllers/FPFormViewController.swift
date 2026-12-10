@@ -4899,6 +4899,16 @@ extension FPFormViewController {
         ])
         hostController.didMove(toParent: self)
         sectionAutofillBannerHostController = hostController
+        // The host is sized to its content, and when no toast shows that is still a clear
+        // strip of bottom padding that would swallow taps on the form above the bottom bar.
+        // Only take touches while a toast is up.
+        hostController.view.isUserInteractionEnabled = false
+        coordinator.$feedbackToastState
+            .receive(on: RunLoop.main)
+            .sink { [weak hostController] toast in
+                hostController?.view.isUserInteractionEnabled = toast != nil
+            }
+            .store(in: &sectionAutofillCancellables)
     }
 
     // MARK: First-time spotlight tour
