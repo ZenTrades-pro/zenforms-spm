@@ -116,6 +116,10 @@ struct FPInputFieldCell: View {
         // overrides the inner TextField's identifier at runtime.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FPFormAccessibilityIdentifiers.field(a11yFieldKey))
+        .onReceive(NotificationCenter.default.publisher(for: FPAssetTokens.didFillField)) { notification in
+            guard let field = notification.object as? FPFieldDetails, field === fieldItem else { return }
+            setItemValue()
+        }
     }
     
     func fetchAttributedString() -> AttributedString {
@@ -128,31 +132,49 @@ struct FPInputFieldCell: View {
         return AttributedString(mutableString)
     }
 
+    private func normalizedInput(_ value: String) -> String {
+        guard fieldItem.getDataType() == .NUMERICAL else { return value }
+        return value.filter { "0123456789.".contains($0) }
+    }
+
     private var textNumberAutoPopulateView: some View {
-        HStack(spacing: 4) {
+        let displayDate = !isInputFocused && fieldItem.isAssetAutoPopulateDate
+            ? fieldItem.assetAutoPopulateDateDisplay(fieldValue) : nil
+        let showsFormattedDate = displayDate != nil && displayDate != fieldValue
+        return HStack(spacing: 4) {
             TextField(fieldItem.getUIType() == .AUTO_POPULATE ? fieldItem.value ?? "" : fieldDisplayName, text: $fieldValue)
                 .accessibilityIdentifier(FPFormAccessibilityIdentifiers.fieldValue(a11yFieldKey))
                 .focused($isInputFocused)
                 .withClearButton(text: $fieldValue, isFocused: Binding(get: { self.isInputFocused }, set: { self.isInputFocused = $0 }))
                 .padding(.horizontal, 8)
                 .font(.subheadline)
-                .foregroundStyle(Color("ZT-Black"))
+                .foregroundStyle(showsFormattedDate ? Color.clear : Color("ZT-Black"))
                 .frame(height: 50)
+                .overlay(alignment: .leading) {
+                    if showsFormattedDate, let displayDate {
+                        SwiftUI.Text(displayDate)
+                            .font(.subheadline)
+                            .foregroundStyle(Color("ZT-Black"))
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityValue(displayDate ?? fieldValue)
                 .autocorrectionDisabled(true)
                 .keyboardType(fieldItem.getDataType() == .NUMERICAL ? .decimalPad : .default)
                 .textInputAutocapitalization(fieldItem.scannable || fieldItem.getUIType() == .SCANNER ? .none : .sentences)
                 .onChange(of: fieldValue) { newValue in
-                    if fieldItem.getDataType() == .NUMERICAL{
-                        fieldValue =  newValue.filter { "0123456789.".contains($0) }
-                    }else{
-                        fieldValue = newValue
-                    }
-                    if !fieldItem.scannable {
-                        onFieldInputChanged?(sectionIndex, fieldIndex, nil, fieldValue, nil, isSectionDuplicationField)
-                    }
+                    onFieldInputChanged?(sectionIndex, fieldIndex, nil, normalizedInput(newValue), nil, isSectionDuplicationField)
                 }
                 .onChange(of: isInputFocused) { isFocused in
                     if !isFocused {
+                        // Leave the editor's text untouched during UIKit's editing and Undo callbacks.
+                        let normalizedValue = normalizedInput(fieldValue)
+                        if fieldValue != normalizedValue {
+                            fieldValue = normalizedValue
+                        }
                         if(fieldItem.scannable && !fieldValue.isEmpty){
                             onBarcodeInputChanged?(fieldValue)
                         }else{
@@ -279,6 +301,10 @@ struct FPInputFieldCell: View {
     
     func setItemValue(){
         if(fieldItem.getUIType() == .AUTO_POPULATE){
+            if FPAssetTokens.sources.contains(fieldItem.getOptionsDictionary()?["entityType"] as? String ?? "") {
+                fieldValue = FPUtility().fetchCompataibleSpecialCharsStringFromDB(strInput: fieldItem.value ?? "")
+                return
+            }
             if let options = fieldItem.options?.getDictonary(){
                 if let computedFields = UserDefaults.computedFields,
                    let ticketFields = computedFields[self.ticketId?.stringValue ?? ""] as? [String:Any]{

@@ -45,7 +45,9 @@ class TableContentCollectionViewCell: UICollectionViewCell {
     var pickerArray: [DropdownOptions]?
     var fieldDetails:FPFieldDetails?
     var pickerView: UIPickerView?
-    var delegate:TableContentCellDelegate?
+    // Weak: the table screen owns this cell through its collection view; a strong delegate made a retain cycle that kept
+    // every table editor (and the form that opened it) in memory after it was closed.
+    weak var delegate:TableContentCellDelegate?
     /// Holds the formatted date/time string while the picker wheel is spinning.
     /// Written by datePickerValueChanged/yearPickerValueChanged instead of mutating
     /// self.data?.value directly — mutating data.value triggers didSet → setupView →
@@ -105,6 +107,13 @@ class TableContentCollectionViewCell: UICollectionViewCell {
     /// When non-empty, only these column `key`s get highlights (same scoping as table search). Empty = all columns.
     var searchHighlightColumnKeys: Set<String> = []
 
+    /// Created on first use, so cells that never show a date column don't pay for it.
+    private lazy var reusableDatePicker: UIDatePicker = {
+        let picker = UIDatePicker()
+        picker.preferredDatePickerStyle = .wheels
+        return picker
+    }()
+
     override func prepareForReuse() {
         super.prepareForReuse()
         searchHighlightQuery = nil
@@ -137,9 +146,6 @@ class TableContentCollectionViewCell: UICollectionViewCell {
     
     
     private func setupView(column:ColumnData){
-        if self.tblTextField.isFirstResponder {
-            self.tblTextField.resignFirstResponder()
-        }
         self.btnAction.isHidden = true
         self.tblTextView.isUserInteractionEnabled = !(column.readonly ?? false)
         self.tblTextField.isUserInteractionEnabled = !(column.readonly ?? false)
@@ -396,16 +402,17 @@ class TableContentCollectionViewCell: UICollectionViewCell {
             self.tblTextField.disableCut()
             self.tblTextField.clearDropdownView()
             self.tblTextField.tintColor = UIColor.blue
-            let datePicker = UIDatePicker()
+            // One wheel picker per cell, reused on every configure. Building a UIDatePicker is expensive and this runs
+            // for every date cell that scrolls into view. It is reset to the state of a brand-new picker first.
+            let datePicker = reusableDatePicker
+            datePicker.removeTarget(self, action: #selector(datePickerValueChanged), for: .valueChanged)
+            datePicker.setDate(Date(), animated: false)
             datePicker.datePickerMode = .date
             if rowData.dataType == "TIME"{
                 datePicker.datePickerMode = .time
             }else if rowData.dataType == "DATE_TIME"{
                 datePicker.datePickerMode = .dateAndTime
             }else{}
-            if #available(iOS 13.4, *) {
-                datePicker.preferredDatePickerStyle = .wheels
-            }
             if !rowData.value.trim.isEmpty, let date = FPUtility.getOPDateFrom(rowData.value) {
                 self.tblTextField.text = self.formateDateAccordingToMode(date: date)
             }else if let fixedDate = fixDateFormat(rowData.value) {
@@ -603,7 +610,7 @@ extension TableContentCollectionViewCell: UITextViewDelegate {
 
 }
 
-protocol TableContentCellDelegate{
+protocol TableContentCellDelegate: AnyObject{
     func deleteRow(at index:IndexPath)
     func duplicateRow(at index:IndexPath, parentTableIndex: IndexPath?)
     func updateData(at index:IndexPath, with data:ColumnData, filedData filed:FPFieldDetails?)

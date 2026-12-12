@@ -17,13 +17,35 @@ class FPFileInputTableViewCell: UITableViewCell {
     @IBOutlet weak var btnAttachFile: UIButton!
 
     var indexPath:IndexPath?
-    var delegate:PFFileInputDelegate?
+    weak var delegate:PFFileInputDelegate?
     var onItemsRemoved: ((Int)->())?
-    var onItemsClicked: ((String)->())?
+    var onItemsClicked: ((Int)->())?
     
     override func awakeFromNib() {
         tagListView.delegate = self
         super.awakeFromNib()
+    }
+
+    override func systemLayoutSizeFitting(
+        _ targetSize: CGSize,
+        withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
+        verticalFittingPriority: UILayoutPriority
+    ) -> CGSize {
+        if horizontalFittingPriority == .required, targetSize.width > 0, targetSize.width.isFinite {
+            // A newly dequeued cell can still have its nib width when the table first measures it.
+            // Lay out the tags at the proposed row width so their intrinsic height reflects wrapping.
+            if bounds.width != targetSize.width {
+                bounds.size.width = targetSize.width
+            }
+            setNeedsLayout()
+            layoutIfNeeded()
+            tagListView?.layoutIfNeeded()
+        }
+        return super.systemLayoutSizeFitting(
+            targetSize,
+            withHorizontalFittingPriority: horizontalFittingPriority,
+            verticalFittingPriority: verticalFittingPriority
+        )
     }
 
     @IBAction func attachFileDidTap(_ sender: UIButton) {
@@ -40,14 +62,8 @@ class FPFileInputTableViewCell: UITableViewCell {
     func configureCell(files: [SSMedia]?){
         tagListView.removeAllTags()
         if let files = FPFormDataHolder.shared.getFiledFilesArray()[indexPath!]{
-            var arrTags = [String]()
-            files.forEach { media in
-                if !arrTags.contains(media.name){
-                    arrTags.append(media.name)
-                }
-            }
-            arrTags.forEach { tagName in
-                tagListView.addTag(tagName)
+            for media in files {
+                tagListView.addTag(media.name)
             }
         }
     }
@@ -62,10 +78,11 @@ extension FPFileInputTableViewCell: TagListViewDelegate {
     }
     
     func tagPressed(_ title: String, tagView: TagView, sender: TagListView) {
-        onItemsClicked?(title)
+        guard let index = sender.tagViews.firstIndex(of: tagView) else { return }
+        onItemsClicked?(index)
     }
 }
 
-protocol PFFileInputDelegate{
+protocol PFFileInputDelegate: AnyObject{
     func didAttachTap(at:IndexPath,sender:UIButton, isImageOnly:Bool)
 }

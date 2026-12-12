@@ -13,6 +13,8 @@ internal import IQKeyboardManagerSwift
 internal import IQKeyboardToolbar
 internal import IQKeyboardToolbarManager
 internal import ZTExpressionEngine
+import SwiftUI
+import ZTAIServices
 
 enum SortColumnOption: Int {
     case ascending
@@ -71,10 +73,26 @@ class FPTableEditViewController: UIViewController {
     var sortFilterColumnIndexPath:IndexPath?
     var sortFilterColumn:Columns?
     var isSortFilterApplied:Bool = false
-    var zenFormsDelegate: ZenFormsDelegate?
+    weak var zenFormsDelegate: ZenFormsDelegate?
     private var fp_autoSaveTimer: Timer?
+    /// Fingerprint (see `TableComponent.contentFingerprint()`) of the data in the last draft that was written, and when.
+    /// Used only on the main thread.
+    private var fp_lastSavedFingerprint: Int?
+    private var fp_lastSavedAt: Date?
+    private var fp_lastSavedKey: String?
+    /// An unchanged table is re-saved at least this often anyway, in case the draft was removed or the write failed.
+    private let fp_unchangedResaveInterval: TimeInterval = 600
+    /// Draft writes run one at a time, in the order they were requested. On a concurrent queue an older write could land
+    /// after a newer one, leaving an old draft on disk while `fp_lastSavedFingerprint` says the newest data is saved.
+    private let fp_draftWriteQueue = DispatchQueue(label: "zenforms.table-draft-write", qos: .userInitiated)
     private var fp_hasFirstChangeSaved = false
     private var fp_sessionInitialSnapshot: String = ""
+    private var fp_tableDataGeneration = 0
+    private var fp_pendingCollectionReloadWorkItem: DispatchWorkItem?
+
+    private func fp_bumpTableGeneration() {
+        fp_tableDataGeneration += 1
+    }
 
     
     var arrAppliedFilters = [SortFilter]()
@@ -111,7 +129,7 @@ class FPTableEditViewController: UIViewController {
     var assetLinkIndexPath:IndexPath?
     var fieldDetails:FPFieldDetails?
     var sectionDetails:FPSectionDetails?
-    var fpFormViewController:FPFormViewController?
+    weak var fpFormViewController:FPFormViewController?
     var linkedAssets:[[String:NSNumber?]]{
         var arrResult = [[String:NSNumber?]]()
         if FPFormDataHolder.shared.customForm?.objectId == nil, FPFormDataHolder.shared.customForm?.sqliteId == nil{
@@ -221,6 +239,7 @@ class FPTableEditViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         fp_showAutoSaveHintIfNeeded()
+        presentRowAutofillDiscoverySpotlightIfNeeded()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -264,6 +283,9 @@ class FPTableEditViewController: UIViewController {
             arrSelectedRows.removeAll()
             arrSelectedIndexes.removeAll()
         }
+
+        // Per-row column copies for every row scrolled through; rebuilt lazily by the next cell configure.
+        viewModel?.invalidateColumnCache()
 
         collectionView?.collectionViewLayout.invalidateLayout()
     }
@@ -408,6 +430,7 @@ class FPTableEditViewController: UIViewController {
                 layout.addRow(nRow: self.rowCount)
                 layout.invalidateLayout()
             }
+            self.fp_bumpTableGeneration()
             self.collectionView.reloadData()
             self.fpReapplyTableTextSearchIfNeeded()
         }
@@ -424,6 +447,7 @@ class FPTableEditViewController: UIViewController {
             layout.addRow(nRow: 1)
             layout.invalidateLayout()
         }
+        self.fp_bumpTableGeneration()
         self.collectionView.reloadData()
         self.fpReapplyTableTextSearchIfNeeded()
     }
@@ -533,12 +557,14 @@ class FPTableEditViewController: UIViewController {
         vc.tableComponent = tableComponent?.makeCopy()
         vc.arrTblFormulas = arrTblFormulas
         vc.isAutoCalculateEnabled = isAutoCalculateEnabled
+        vc.zenFormsDelegate = self.zenFormsDelegate
         vc.didEditedRows = { [weak self] tableComponent in
             DispatchQueue.main.async {
                 self?.tableComponent = tableComponent
                 if self?.isSortFilterApplied == true {
                     self?.reapplySortFilterAfterEdit()
                 } else {
+                    self?.fp_bumpTableGeneration()
                     self?.collectionView.reloadData()
                 }
                 // Save immediately after the full-row edit is committed so the
@@ -569,6 +595,7 @@ class FPTableEditViewController: UIViewController {
     private func reapplySortFilterAfterEdit() {
         guard !arrAppliedFilters.isEmpty, tableComponent != nil else {
             DispatchQueue.main.async { [weak self] in
+                self?.fp_bumpTableGeneration()
                 self?.collectionView.reloadData()
                 self?.fpReapplyTableTextSearchIfNeeded()
             }
@@ -585,12 +612,14 @@ class FPTableEditViewController: UIViewController {
                     sortedtbl.filterData(component: sortedtbl, arrSelected: items, filterColumn: col) { filteredComponent in
                         self.sortFilteredTableComponent = filteredComponent
                         DispatchQueue.main.async {
+                            self.fp_bumpTableGeneration()
                             self.collectionView.reloadData()
                             self.fpReapplyTableTextSearchIfNeeded()
                         }
                     }
                 } else {
                     DispatchQueue.main.async {
+                        self.fp_bumpTableGeneration()
                         self.collectionView.reloadData()
                         self.fpReapplyTableTextSearchIfNeeded()
                     }
@@ -600,6 +629,7 @@ class FPTableEditViewController: UIViewController {
             tbl.filterData(component: tbl, arrSelected: items, filterColumn: column) { [weak self] filteredComponent in
                 self?.sortFilteredTableComponent = filteredComponent
                 DispatchQueue.main.async {
+                    self?.fp_bumpTableGeneration()
                     self?.collectionView.reloadData()
                     self?.fpReapplyTableTextSearchIfNeeded()
                 }
@@ -607,6 +637,7 @@ class FPTableEditViewController: UIViewController {
         } else {
             sortFilteredTableComponent = nil
             DispatchQueue.main.async { [weak self] in
+                self?.fp_bumpTableGeneration()
                 self?.collectionView.reloadData()
                 self?.fpReapplyTableTextSearchIfNeeded()
             }
@@ -756,6 +787,7 @@ extension FPTableEditViewController: FPSpreadsheetCollectionViewModelDataSource 
             }
             if self.isSelectedAll{
                 self.isSelectedAll = false
+                self.fp_bumpTableGeneration()
                 self.collectionView.reloadData()
             }else{
                 self.collectionView.reloadItems(at: tmpIndexs)
@@ -885,6 +917,7 @@ extension FPTableEditViewController: FPSpreadsheetCollectionViewModelDataSource 
             }
         }
         self.isSelectedAll = true
+        self.fp_bumpTableGeneration()
         self.collectionView.reloadData()
     }
     
@@ -892,6 +925,7 @@ extension FPTableEditViewController: FPSpreadsheetCollectionViewModelDataSource 
         self.isSelectedAll = false
         self.arrSelectedIndexes = []
         self.arrSelectedRows = []
+        self.fp_bumpTableGeneration()
         self.collectionView.reloadData()
     }
   
@@ -901,9 +935,7 @@ extension FPTableEditViewController: FPSpreadsheetCollectionViewModelDataSource 
 
 extension UITableView{
     func configureRSSelectionMenuTable(){
-        if #available(iOS 15, *) {
-            self.sectionHeaderTopPadding = 0
-        }
+        self.sectionHeaderTopPadding = 0
         self.layoutMargins = UIEdgeInsets.zero
         self.separatorInset = UIEdgeInsets.zero
     }
@@ -993,6 +1025,7 @@ extension FPTableEditViewController{
         } else {
             self.collectionView.collectionViewLayout.invalidateLayout()
         }
+        self.fp_bumpTableGeneration()
         self.collectionView.reloadData()
         self.fpReapplyTableTextSearchIfNeeded()
     }
@@ -1003,6 +1036,7 @@ extension FPTableEditViewController{
         self.arrSelectedRows = []
         self.isSelectedAll = false
         self.refreshActionButtons()
+        self.fp_bumpTableGeneration()
         self.collectionView.reloadData()
     }
     
@@ -1027,7 +1061,7 @@ extension FPTableEditViewController{
             menu.setNavigationBar(title: FPLocalizationHelper.localize("lbl_Sort_Filter"), attributes: [NSAttributedString.Key.foregroundColor: isFromCoPILOT ? UIColor.white : UIColor.black], barTintColor: UIColor(named: "BT-Primary"), tintColor: isFromCoPILOT ? UIColor.white : UIColor.black)
             menu.onDismiss = { selectedItems in
                 if let selected = selectedItems.first{
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.fpPresentAfterDismiss {
                         if selected == FPLocalizationHelper.localize("lbl_Sort"){
                             self.displaySortingPopUp(sender)
                         }else{
@@ -1040,7 +1074,21 @@ extension FPTableEditViewController{
             menu.show(style: .popover(sourceView: sender, size: nil, arrowDirection: .any), from: self)
         }
     }
-    
+
+    /// RSSelectionMenu's `onDismiss` fires as soon as `dismiss(animated:)` is called, not once the dismissal
+    /// animation actually finishes, so presenting the next popover right away (or after a fixed guess-delay)
+    /// can race with the in-flight dismissal and get silently dropped by UIKit. Poll until it's really gone.
+    private func fpPresentAfterDismiss(attempt: Int = 0, _ block: @escaping () -> Void) {
+        guard self.presentedViewController == nil else {
+            guard attempt < 20 else { block(); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.fpPresentAfterDismiss(attempt: attempt + 1, block)
+            }
+            return
+        }
+        block()
+    }
+
     func displayFilterPopUp(_ sender:UIButton){
         var arrOptions = [DropdownOptions]()
         var generateDynamically = false
@@ -1221,6 +1269,7 @@ extension FPTableEditViewController{
             } else {
                 self.collectionView.collectionViewLayout.invalidateLayout()
             }
+            self.fp_bumpTableGeneration()
             self.collectionView.reloadData()
             self.fpReapplyTableTextSearchIfNeeded()
         }
@@ -1264,6 +1313,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
                     layout.invalidateLayout()
                 }
                 self.fpReapplyTableTextSearchIfNeeded()
+                self.fp_bumpTableGeneration()
                 self.collectionView.reloadData()
             }, withNegativeAction: FPLocalizationHelper.localize("Cancel"), style: .default, andHandler: nil)
 
@@ -1301,6 +1351,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
                 layout.invalidateLayout()
             }
             FPUtility.hideHUD()
+            self.fp_bumpTableGeneration()
             self.collectionView.reloadData()
             if self.isDuplicateRowAddedEndOFTable{
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
@@ -1365,6 +1416,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
                     layout.invalidateLayout()
                 }
                 self.fpReapplyTableTextSearchIfNeeded()
+                self.fp_bumpTableGeneration()
                 self.collectionView.reloadData()
             }, withNegativeAction: FPLocalizationHelper.localize("Cancel"), style: .default, andHandler: nil)
 
@@ -1437,6 +1489,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
                 if hasActiveSearch {
                     self.fpApplyTableTextSearchFromField(animated: false)
                 } else {
+                    self.fp_bumpTableGeneration()
                     self.collectionView.reloadData()
                 }
                 self.collectionView.layoutIfNeeded()
@@ -1465,11 +1518,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
                 self.tableComponent?.rows?.remove(at: indexOfRow)
                 self.tableComponent?.rows?.insert(updateRow, at: indexOfRow)
             }
-            if isAutoCalculateEnabled, data.isPartOfFormula == true{
-                self.collectionView.reloadSections([index.section])
-            }else{
-                self.collectionView.reloadItems(at: [index])
-            }
+            fp_reloadCellOrSectionSafely(at: index, isFormulaUpdate: isAutoCalculateEnabled && data.isPartOfFormula == true)
         }else if let tblCompnt = tableComponent, let _ = tableIndexPath{
             if var row = tblCompnt.rows?[safe:dRow]{
                 if let columnIndex = row.columns.firstIndex(where: {$0.key == data.key}){
@@ -1483,11 +1532,7 @@ extension FPTableEditViewController: TableContentCellDelegate{
                     }
                 }
             }
-            if isAutoCalculateEnabled, data.isPartOfFormula == true{
-                self.collectionView.reloadSections([index.section])
-            }else{
-                self.collectionView.reloadItems(at: [index])
-            }
+            fp_reloadCellOrSectionSafely(at: index, isFormulaUpdate: isAutoCalculateEnabled && data.isPartOfFormula == true)
         }
         fp_triggerFirstSaveIfNeeded()
     }
@@ -1531,6 +1576,83 @@ extension FPTableEditViewController: TableContentCellDelegate{
             }
         }
         return updatedRow
+    }
+
+    private func fp_reloadCellOrSectionSafely(at index: IndexPath, isFormulaUpdate: Bool) {
+        let generationAtSchedule = fp_tableDataGeneration
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            guard self.collectionView.window != nil else { return }
+
+            let scheduleCoalescedFullReload: (TimeInterval) -> Void = { delay in
+                self.fp_pendingCollectionReloadWorkItem?.cancel()
+                // Bump generation immediately so any in-flight fp_reloadCellOrSectionSafely
+                // closures that haven't run yet will detect the stale generation and bail.
+                self.fp_bumpTableGeneration()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self = self else { return }
+                    guard self.collectionView.window != nil else { return }
+                    self.collectionView.reloadData()
+                }
+                self.fp_pendingCollectionReloadWorkItem = workItem
+
+                if delay <= 0 {
+                    DispatchQueue.main.async(execute: workItem)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+                }
+            }
+
+            guard generationAtSchedule == self.fp_tableDataGeneration else {
+                scheduleCoalescedFullReload(0)
+                return
+            }
+
+            let sectionCount = self.collectionView.numberOfSections
+            guard index.section >= 0, index.section < sectionCount else {
+                scheduleCoalescedFullReload(0)
+                return
+            }
+
+            // Guard against data source section count diverging from the collection view's
+            // cached count (can happen when the model is mutated before reloadData runs).
+            // reloadItems would crash with Invalid_Number_Of_Sections in that case.
+            let dataSourceSections = self.collectionView.dataSource?.numberOfSections?(in: self.collectionView) ?? sectionCount
+            guard dataSourceSections == sectionCount else {
+                scheduleCoalescedFullReload(0)
+                return
+            }
+
+            // Same guard, one level down: the section count can match while this section's
+            // own item/column count has diverged (e.g. a conditional column's visibility
+            // changed). reloadItems would then crash with Invalid_Number_Of_Items instead.
+            let itemCount = self.collectionView.numberOfItems(inSection: index.section)
+            let dataSourceItems = self.collectionView.dataSource?.collectionView(self.collectionView, numberOfItemsInSection: index.section) ?? itemCount
+            guard dataSourceItems == itemCount else {
+                scheduleCoalescedFullReload(0)
+                return
+            }
+
+            if isFormulaUpdate {
+                let visibleInSection = self.collectionView.indexPathsForVisibleItems.filter { $0.section == index.section }
+                if !visibleInSection.isEmpty {
+                    self.collectionView.reloadItems(at: visibleInSection)
+                }
+                scheduleCoalescedFullReload(0.15)
+                return
+            }
+
+            guard index.item >= 0, index.item < itemCount else {
+                scheduleCoalescedFullReload(0)
+                return
+            }
+
+            // Keep keyboard focus stable when navigating between editable cells.
+            // Reloading the currently edited item during responder handoff can dismiss the keyboard,
+            // so for non-formula updates we update the backing model only and skip UI reload.
+            return
+        }
     }
     
     func showAddAttachment(at index:IndexPath,with data:ColumnData){
@@ -1613,6 +1735,7 @@ extension FPTableEditViewController: AttachmentPickerDelegate{
                     self.tableComponent = component
                 }
             }
+            self.fp_bumpTableGeneration()
             self.collectionView.reloadData()
             fp_performAutoSave()
             fp_hasFirstChangeSaved = false
@@ -1711,6 +1834,7 @@ extension FPTableEditViewController{
                 }
                 
                 if showError{
+                    self.fp_bumpTableGeneration()
                     self.collectionView.reloadData()
                     if let topVc = FPUtility.topViewController(), !topVc.isKind(of: UIAlertController.self){
                         _  = FPUtility.showAlertController(title: FPLocalizationHelper.localize("error_dialog_title"), message: FPLocalizationHelper.localize("msg_asset_already_linked_form"), completion: nil)
@@ -1775,6 +1899,7 @@ extension FPTableEditViewController{
                 }
                 upsertAddAssetLinkIntoDB(assetData:assetData, rowLocalId: assetRowLocalId, rowId: assetRowId)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    self.fp_bumpTableGeneration()
                     self.collectionView.reloadData()
                     FPUtility.hideHUD()
                 }
@@ -2072,9 +2197,11 @@ private extension FPTableEditViewController {
         }
         if animated {
             UIView.transition(with: collectionView, duration: 0.12, options: .transitionCrossDissolve) {
+                self.fp_bumpTableGeneration()
                 self.collectionView.reloadData()
             }
         } else {
+            fp_bumpTableGeneration()
             collectionView.reloadData()
         }
     }
@@ -2148,7 +2275,7 @@ extension FPTableEditViewController {
 
     // MARK: DB dispatch helpers
 
-    private func fp_saveDraftToDB(key: String, value: String) {
+    private func fp_saveDraftToDB(key: String, value: String, fingerprint: Int? = nil) {
         if let parentForm = FPFormDataHolder.shared.customForm, parentForm.sqliteId == nil {
             // Edge case: parent form not yet saved locally.
             // We must persist the form record first so this draft has a valid parent.
@@ -2159,7 +2286,7 @@ extension FPTableEditViewController {
 
                     // 2. Retry save with REGENERATED key
                     if let newKey = self?.fp_draftKey {
-                        self?.fp_saveDraftToDB(key: newKey, value: value)
+                        self?.fp_saveDraftToDB(key: newKey, value: value, fingerprint: fingerprint)
                     }
                 }
             }
@@ -2171,6 +2298,13 @@ extension FPTableEditViewController {
         let fid = FPFormDataHolder.shared.customForm?.sqliteId?.stringValue ?? FPFormDataHolder.shared.customForm?.localClientId ?? "0"
 
         FPTableDraftDatabaseManager().saveDraft(key: key, formLocalId: fid, sqliteId: sid, objectId: oid, value: value)
+        if let fingerprint {
+            DispatchQueue.main.async { [weak self] in
+                self?.fp_lastSavedFingerprint = fingerprint
+                self?.fp_lastSavedKey = key
+                self?.fp_lastSavedAt = Date()
+            }
+        }
     }
 
     private func fp_refreshFieldDetailsFromHolder() {
@@ -2249,10 +2383,20 @@ extension FPTableEditViewController {
         guard !isAnalysed && !isFromHistory else { return }
         guard let tableComponent = self.tableComponent else { return }
 
+        // Nothing edited since the last draft was written: the draft on disk already holds this exact data, so skip
+        // building the whole table as JSON (timer, background and memory-warning triggers all end up here).
+        let fingerprint = tableComponent.contentFingerprint()
+        if fingerprint == fp_lastSavedFingerprint,
+           fp_draftKey == fp_lastSavedKey,
+           let savedAt = fp_lastSavedAt,
+           Date().timeIntervalSince(savedAt) < fp_unchangedResaveInterval {
+            return
+        }
+
         let key = fp_draftKey
         let valuesSnapshot = tableComponent.getValuesObject()
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        fp_draftWriteQueue.async {
             let jsonValue = valuesSnapshot.getJson()
 
             guard !jsonValue.isEmpty else {
@@ -2260,7 +2404,7 @@ extension FPTableEditViewController {
                 return
             }
 
-            self.fp_saveDraftToDB(key: key, value: jsonValue)
+            self.fp_saveDraftToDB(key: key, value: jsonValue, fingerprint: fingerprint)
             debugPrint("FPTableEdit: auto-saved draft key=\(key) rows=\(valuesSnapshot.count)")
         }
     }
@@ -2274,6 +2418,13 @@ extension FPTableEditViewController {
     // MARK: Delete draft
 
     func fp_deleteDraft() {
+        // The draft is gone, so the next auto-save must write one even if the data looks unchanged.
+        let forget = { [weak self] in
+            self?.fp_lastSavedFingerprint = nil
+            self?.fp_lastSavedKey = nil
+            self?.fp_lastSavedAt = nil
+        }
+        if Thread.isMainThread { forget() } else { DispatchQueue.main.async(execute: forget) }
         let key = fp_draftKey
         DispatchQueue.global(qos: .background).async {
             self.fp_deleteDraftFromDB(key: key)
@@ -2366,6 +2517,7 @@ extension FPTableEditViewController {
                     let totalSections = (recovered.rows?.count ?? 0) + 1
                     layout.updateRowCountOnly(to: totalSections)
                 }
+                self.fp_bumpTableGeneration()
                 self.collectionView.reloadData()
                 FPUtility.hideHUD()
                 
@@ -2511,7 +2663,83 @@ extension Double {
         formatter.minimumFractionDigits = 0
         formatter.maximumFractionDigits = 2
         formatter.numberStyle = .decimal
-        
+
         return formatter.string(from: NSNumber(value: self)) ?? "\(self)"
+    }
+}
+
+// MARK: - Table row autofill — discovery spotlight
+//
+// The row-level autofill trigger (FPEditRowViewController's nav bar sparkles button) only
+// exists inside a screen the user must already choose to open by tapping a row's expand
+// arrow, so it has no discovery path of its own on this screen. This one-time spotlight
+// points at the first row's expand arrow here instead, with its own seen-flag. Unlike the
+// row editor's and form section's full-card spotlights, this one only needs to say "tap
+// here" — so it uses the lighter FPRowAutofillDiscoveryHintView (pulsing ring + one-line
+// bubble, no feature explanation/badge/disclaimer), not the full ZTAIOnboardingHostView tour.
+extension FPTableEditViewController {
+    private static let rowAutofillDiscoverySeenKey = "com.zentrades.zenforms.fpTableRowAutofillDiscoverySeen"
+    private static let rowAutofillDiscoveryOverlayTag = 987656
+
+    private var isAIFeaturesEnabled: Bool {
+        UserDefaults.standard.bool(forKey: "aiFeatures_enabled")
+    }
+
+    func presentRowAutofillDiscoverySpotlightIfNeeded() {
+        guard isAIFeaturesEnabled else { return }
+        guard !UserDefaults.standard.bool(forKey: Self.rowAutofillDiscoverySeenKey) else { return }
+        guard tableComponent?.rows?.isEmpty == false else { return }
+        guard let window = view.window else { return }
+        guard window.viewWithTag(Self.rowAutofillDiscoveryOverlayTag) == nil else { return }
+
+        // Single attempt, called after fp_showAutoSaveHintIfNeeded so the table's first
+        // layout pass has already had a chance to run — no retry loop.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.showRowAutofillDiscoverySpotlight()
+        }
+    }
+
+    /// Single-shot: shows the hint if the first row's cell is laid out and nothing else
+    /// (the draft-restore alert, an already-seen flag) takes priority; otherwise no-ops.
+    /// No retry — this will simply not show that one time if the cell isn't ready yet.
+    private func showRowAutofillDiscoverySpotlight() {
+        guard let window = view.window else { return }
+        guard window.viewWithTag(Self.rowAutofillDiscoveryOverlayTag) == nil else { return }
+        guard !UserDefaults.standard.bool(forKey: Self.rowAutofillDiscoverySeenKey) else { return }
+        // The draft-restore alert (or anything else modal) takes priority — defer to next
+        // time rather than fighting it for the screen.
+        guard self.presentedViewController == nil else { return }
+        guard let firstRowCell = collectionView.cellForItem(at: IndexPath(row: 0, section: 1)) as? TableHeaderCollectionViewCell else {
+            return
+        }
+
+        // viewExpand spans the whole row height (its button fills that tall, mostly-empty
+        // tap target) — ring that instead of the small glyph inside it and it reads as
+        // wrapping the entire Sr.No column. Center a tight square on the icon itself.
+        let iconSize: CGFloat = 32
+        let buttonCenter = firstRowCell.btnExpand.convert(
+            CGPoint(x: firstRowCell.btnExpand.bounds.midX, y: firstRowCell.btnExpand.bounds.midY),
+            to: window
+        )
+        let frame = CGRect(
+            x: buttonCenter.x - iconSize / 2,
+            y: buttonCenter.y - iconSize / 2,
+            width: iconSize,
+            height: iconSize
+        )
+
+        // This screen only needs to point at an action (open a row) rather than explain
+        // the feature itself — the row editor's own spotlight does that once the row is
+        // open — so it uses the minimal tap-hint, not the full onboarding card. Plain
+        // UIKit — see FPRowAutofillDiscoveryHintView's header comment for why.
+        FPRowAutofillDiscoveryHintView.show(
+            in: window,
+            targetFrame: frame,
+            text: FPLocalizationHelper.localize("lbl_autofill_row_discovery_subtitle"),
+            tag: Self.rowAutofillDiscoveryOverlayTag,
+            onDismiss: { [weak self] in
+                UserDefaults.standard.set(true, forKey: Self.rowAutofillDiscoverySeenKey)
+            }
+        )
     }
 }

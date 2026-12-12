@@ -26,8 +26,8 @@ let dbName = "fpform_db.sqlite"
 
 class FPLocalDatabaseManager: NSObject {
     fileprivate var localLogger:FPLoggerModal? = FPLoggerModal().setLoger("DBManager")
-    var pool:DatabasePool!
-    private var dbWriter: DatabaseWriter!
+    var pool:DatabasePool?
+    private var dbWriter: DatabaseWriter?
     let databaseFileName = dbName
     static let shared = FPLocalDatabaseManager()
     
@@ -35,9 +35,14 @@ class FPLocalDatabaseManager: NSObject {
         super.init()
         var configuration = Configuration()
 //        configuration.defaultTransactionKind = .deferred
+        configuration.busyMode = .timeout(5)
         configuration.maximumReaderCount = 20
+        guard let dbPath = FPUtility.getPathForSupportDirectory(databaseFileName) else {
+            self.printAndSendLogToDatadog(self, queryString: "DB Error: support directory path unavailable", isError: true)
+            return
+        }
         do {
-            self.pool = try DatabasePool(path:FPUtility.getPathForSupportDirectory(databaseFileName)!)
+            self.pool = try DatabasePool(path: dbPath, configuration: configuration)
             self.dbWriter = self.pool
             self.printAndSendLogToDatadog(self, queryString: "GRDB pool initialised")
         }catch {
@@ -107,14 +112,17 @@ class FPLocalDatabaseManager: NSObject {
 
 extension FPLocalDatabaseManager{
     func executeInsertUpdateDeleteQuery(_ strQueryArray : [String], dbManager: FPDataBaseQueries, completionHandler: ((Bool) -> ())? = nil) {
+
+        // The write closure runs on GRDB's own queue, so read the bulk-save tag here, on the caller's queue.
+        let inBulkSave = DispatchQueue.getSpecific(key: FPBulkSaveLogScope.key) == true
         do {
             if let isTrue = try self.dbWriter?.write({ [unowned self] db -> Bool in
                 for sqlQuery in strQueryArray {
-                    self.printAndSendLogToDatadog(dbManager, queryString: sqlQuery)
+                    self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: sqlQuery)
                     do {
                         try db.execute(sql: sqlQuery, arguments: [])
                     }catch {
-                        self.printAndSendLogToDatadog(dbManager, queryString: "DB Error:\(error)", isError: true, error: error)
+                        self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "DB Error:\(error)", isError: true, error: error)
 //                        return false  //  in array of insert if any insert fails then whole transaction rolls back hence safe to return false
                     }
                 }
@@ -127,20 +135,23 @@ extension FPLocalDatabaseManager{
             }
             
         }catch  {
-            self.printAndSendLogToDatadog(dbManager, queryString: "DB Error:\(error)", isError: true)
+            self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "DB Error:\(error)", isError: true)
             completionHandler?(false)
         }
         
     }
     func executeCRUDQuery(_ sqlQuery : String, dbManager: FPDataBaseQueries, completionHandler: ((Bool, NSNumber) -> ())? = nil) {
+
+        // The write closure runs on GRDB's own queue, so read the bulk-save tag here, on the caller's queue.
+        let inBulkSave = DispatchQueue.getSpecific(key: FPBulkSaveLogScope.key) == true
         do {
             if let (isTrue, lastInsertedId) = try self.dbWriter?.write({ [unowned self] db -> (Bool, Int64) in
                 
-                self.printAndSendLogToDatadog(dbManager, queryString: sqlQuery)
+                self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: sqlQuery)
                 do {
                     try db.execute(sql: sqlQuery, arguments: [])
                 }catch {
-                    self.printAndSendLogToDatadog(dbManager, queryString: "DB Error:\(error)", isError: true, error: error)
+                    self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "DB Error:\(error)", isError: true, error: error)
                     return (false, -1)  //  in array of insert if any insert fails then whole transaction rolls back hence safe to return false
                 }
                 return (true, db.lastInsertedRowID)
@@ -152,25 +163,28 @@ extension FPLocalDatabaseManager{
             }
             
         }catch  {
-            self.printAndSendLogToDatadog(dbManager, queryString: "DB Error:\(error)", isError: true)
+            self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "DB Error:\(error)", isError: true)
             completionHandler?(false, -1)
         }
         
     }
     func executeInsertUpdateDeleteQuery(_ strQueryArray : [[String:Any]], dbManager: FPDataBaseQueries, completionHandler: ((Bool) -> ())? = nil) {
+
+        // The write closure runs on GRDB's own queue, so read the bulk-save tag here, on the caller's queue.
+        let inBulkSave = DispatchQueue.getSpecific(key: FPBulkSaveLogScope.key) == true
         do {
             if let isTrue = try self.dbWriter?.write({ [unowned self] db -> Bool in
                 for sqlQuery in strQueryArray {
-                    self.printAndSendLogToDatadog(dbManager, queryString: "SQLQUERY:- \(sqlQuery["sqlQuery"] ?? "nil") ARGUMENT:- \(sqlQuery["arguments"] ?? "nil")")
+                    self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "SQLQUERY:- \(sqlQuery["sqlQuery"] ?? "nil") ARGUMENT:- \(sqlQuery["arguments"] ?? "nil")")
                     if let queryString = sqlQuery["sqlQuery"]  as? String, let arguments =  sqlQuery["arguments"] as? [Any], let arg = StatementArguments(arguments)  {
                         do {
                             try db.execute(sql: queryString , arguments: arg)
                         }catch {
-                            self.printAndSendLogToDatadog(dbManager, queryString: "DB Error:\(error)", isError: true, error: error)
+                            self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "DB Error:\(error)", isError: true, error: error)
                             return false
                         }
                     }else {
-                        self.printAndSendLogToDatadog(dbManager, queryString: "DB Error: data format issue", isError: true)
+                        self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "DB Error: data format issue", isError: true)
                         return false
                     }
                 }
@@ -183,7 +197,7 @@ extension FPLocalDatabaseManager{
             }
             
         }catch  {
-            self.printAndSendLogToDatadog(dbManager, queryString: "DB Error:\(error)", isError: true)
+            self.printAndSendLogToDatadog(dbManager, inBulkSave: inBulkSave, queryString: "DB Error:\(error)", isError: true)
             completionHandler?(false)
         }
         
@@ -227,9 +241,17 @@ extension FPLocalDatabaseManager{
 // MARK: - Logs
 
 extension FPLocalDatabaseManager{
-    func printAndSendLogToDatadog(_ dbManager: FPDataBaseQueries, queryString: String, isError: Bool = false, error: Error? = nil) {
+    func printAndSendLogToDatadog(_ dbManager: FPDataBaseQueries, inBulkSave: Bool? = nil, queryString: String, isError: Bool = false, error: Error? = nil) {
         if isError, let error = error as? DatabaseError, error.resultCode == ResultCode.SQLITE_CONSTRAINT {
             return
+        }
+        if !isError {
+            if FPLogGate.isSuppressing && queryString.utf8.count > FPLogGate.largeStatementChars { return }
+            // Statements run by the /bulk save are counted and sent as one summary (see FPBulkSaveLogScope).
+            if inBulkSave ?? (DispatchQueue.getSpecific(key: FPBulkSaveLogScope.key) == true) {
+                FPBulkSaveLogScope.record(queryString)
+                return
+            }
         }
         if let loggerModal = dbManager.fpLoggerModal {
             loggerModal.message = queryString
@@ -247,9 +269,9 @@ extension FPLocalDatabaseManager{
 
 extension FPLocalDatabaseManager {
     func migrateGRDB() {
-        if let _ = self.dbWriter {
+        if let writer = self.dbWriter {
             do {
-                try migrator.migrate(self.pool)
+                try migrator.migrate(writer)
                 self.printAndSendLogToDatadog(self, queryString: "GRDB migration registered")
             }catch let error{
                 debugPrint(error.localizedDescription)
@@ -445,6 +467,23 @@ extension FPLocalDatabaseManager {
             }
         }
         
+        migrator.registerMigration("assetFormTypeRelationshipsV1") { db in
+            for (column, type) in [("formType", "TEXT NOT NULL DEFAULT 'INDIVIDUAL_ASSET'"),
+                                   ("assetTypeId", "INTEGER"), ("parentFpFormId", "INTEGER"),
+                                   ("assetFormIds", "TEXT NOT NULL DEFAULT '[]'"),
+                                   ("assetId", "INTEGER"), ("scheduleId", "INTEGER")] {
+                if !self.exists(db, column: column, in: FPTableName.form) {
+                    try db.execute(sql: "ALTER TABLE \(FPTableName.form) ADD COLUMN \(column) \(type)")
+                }
+            }
+        }
+
+        migrator.registerMigration("explicitFormTypeMetadataV1") { db in
+            if !self.exists(db, column: "hasFormTypeMetadata", in: FPTableName.form) {
+                try db.execute(sql: "ALTER TABLE \(FPTableName.form) ADD COLUMN hasFormTypeMetadata INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         migrator.registerMigration("addisSignedColumnToFormsTable") {[unowned self] db in
             if !self.exists(db, column: FPColumn.isSigned, in: FPTableName.form) {
                 self.addColumn(to: db, tableName: FPTableName.form, columnName: FPColumn.isSigned, constraintName: FPDataTypes.bool0)
@@ -741,5 +780,86 @@ extension FPLocalDatabaseManager: FPDataBaseQueries {
         set {
             localLogger = newValue
         }
+    }
+}
+
+extension FPLocalDatabaseManager {
+    func mayReferenceAttachment(atPath path: String) -> Bool {
+        let filename = URL(fileURLWithPath: path).lastPathComponent
+        // Escaping can change quotes, backslashes and control characters at any JSON nesting depth.
+        // A literal fragment can produce a conservative match, but cannot miss a path due to those escapes.
+        let separators = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\"\\"))
+        guard let pool, let fragment = filename.components(separatedBy: separators)
+            .filter({ !$0.isEmpty }).max(by: { $0.count < $1.count }) else { return true }
+        let fields = FPFieldDetailsDatabaseManager.getTableName()
+        let drafts = FPTableDraftDatabaseManager.getTableName()
+        // Narrow to stored values that mention the filename, then inspect them. The filename alone
+        // is not a reference: uploaded attachments keep it as their display name (altText/name).
+        let candidates: [String]? = try? pool.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT \(FPColumn.value) FROM \(fields) WHERE instr(\(FPColumn.value), ?) > 0
+                UNION ALL
+                SELECT \(FPColumn.attachments) FROM \(fields) WHERE instr(\(FPColumn.attachments), ?) > 0
+                UNION ALL
+                SELECT \(FPColumn.reasons) FROM \(fields) WHERE instr(\(FPColumn.reasons), ?) > 0
+                UNION ALL
+                SELECT \(FPColumn.value) FROM \(drafts) WHERE instr(\(FPColumn.value), ?) > 0
+                """, arguments: [fragment, fragment, fragment, fragment])
+        }
+        guard let candidates else { return true }
+        // Escaped characters in the filename can hide a local path from the checks below.
+        // Keep any file whose name contains them.
+        guard fragment == filename else { return !candidates.isEmpty }
+        return candidates.contains { Self.storedValue($0, referencesLocalFile: filename) }
+    }
+
+    /// True when a persisted value still needs a local copy of `filename`: either a local path
+    /// ending in it (any app container, so relocated Documents paths still count), or a legacy
+    /// template record that names it with no path and no server URL.
+    static func storedValue(_ value: String, referencesLocalFile filename: String) -> Bool {
+        if let data = value.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
+            return jsonValue(json, referencesLocalFile: filename, depth: 0)
+        }
+        // Not JSON, e.g. a signature field holding a raw local path.
+        return isLocalPath(value, endingIn: filename)
+    }
+
+    private static func jsonValue(_ value: Any, referencesLocalFile filename: String, depth: Int) -> Bool {
+        // Malformed or very deep data: keep the file.
+        guard depth < 32 else { return true }
+        switch value {
+        case let string as String:
+            if isLocalPath(string, endingIn: filename) { return true }
+            // Some values store nested JSON as a string.
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.first == "{" || trimmed.first == "[",
+                  let data = trimmed.data(using: .utf8),
+                  let nested = try? JSONSerialization.jsonObject(with: data) else { return false }
+            return jsonValue(nested, referencesLocalFile: filename, depth: depth + 1)
+        case let array as [Any]:
+            return array.contains { jsonValue($0, referencesLocalFile: filename, depth: depth + 1) }
+        case let dictionary as [String: Any]:
+            if isLegacyTemplateReference(dictionary, filename: filename) { return true }
+            return dictionary.values.contains { jsonValue($0, referencesLocalFile: filename, depth: depth + 1) }
+        default:
+            return false
+        }
+    }
+
+    private static func isLocalPath(_ string: String, endingIn filename: String) -> Bool {
+        guard string.hasSuffix("/" + filename) else { return false }
+        // S3 keys are prefixed ("…/<timestamp>_<name>"), but never treat a remote URL as local.
+        if let scheme = URL(string: string)?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            return false
+        }
+        return true
+    }
+
+    // Older template records store only a filename, resolved against Documents on restore.
+    private static func isLegacyTemplateReference(_ dictionary: [String: Any], filename: String) -> Bool {
+        func nonEmpty(_ key: String) -> Bool { !((dictionary[key] as? String) ?? "").isEmpty }
+        return (dictionary["name"] as? String) == filename && nonEmpty("templateId") &&
+            !nonEmpty("filePath") && !nonEmpty("localPath") && !nonEmpty("serverUrl") && !nonEmpty("file")
     }
 }

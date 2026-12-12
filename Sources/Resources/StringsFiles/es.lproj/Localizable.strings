@@ -93,6 +93,23 @@
 "lbl_Getting_File" = "Obteniendo archivo...";
 "msg_can_not_view_attachment_offline" = "No puedes obtener una vista previa de los archivos adjuntos sin conexión";
 "msg_can_not_delete_attachment_offline" = "No puedes eliminar archivos adjuntos mientras estás desconectado";
+"poor_network_title" = "Red Deficiente Detectada";
+"poor_network_message" = "Tu conexión de red es inestable. Los archivos adjuntos de este formulario no se pueden cargar con la conexión actual. Inténtalo de nuevo con una mejor conexión o cambia al modo sin conexión.";
+"poor_network_action_continue" = "Continuar de todas formas";
+"upload_status_uploading_attachments" = "Cargando archivos adjuntos...";
+"upload_status_preparing_attachments" = "Preparando archivos adjuntos...";
+"upload_status_files_uploaded_format" = "%@ de %@";
+"poor_network_reason_template" = "Detectado: %@.";
+"poor_network_detected_required_template" = "%@ — se requiere %@";
+"poor_network_detected_latency_jitter" = "%@s de latencia promedio, %@s de fluctuación";
+"poor_network_required_latency_jitter" = "menos de %@s / menos de %@s";
+"poor_network_descriptor_packet_loss" = "tu conexión se sigue interrumpiendo, intenta moverte a una zona con mejor señal o cambia de red";
+"poor_network_descriptor_no_response" = "no se pudo conectar con el servidor, revisa tu conexión e inténtalo de nuevo";
+"poor_network_descriptor_weak_cellular" = "tu señal celular es muy débil, intenta moverte a una zona con mejor señal o cambia a Wi-Fi";
+"poor_network_descriptor_low_data_mode" = "el modo de datos limitados está activado, los archivos adjuntos podrían no subirse";
+"poor_network_descriptor_no_path" = "no se encontró una ruta de red utilizable";
+"poor_network_descriptor_no_connection" = "no se detectó conexión de red";
+"poor_network_descriptor_timeout" = "la verificación de red tardó demasiado en responder";
 "msg_chart_constatnts_not_avlble" = "Las constantes del gráfico no están disponibles. ¡Pruébalo más tarde!";
 "msg_chart_add_label" = "Primero agregue la etiqueta.";
 "msg_chart_max_Dataset_reached" = "Se alcanzó el límite máximo de conjuntos de datos. No se permiten más conjuntos de datos.";
@@ -100,9 +117,10 @@
 "msg_chart_Dataset_noblank_name" = "Asegúrese de que el nombre de cada conjunto de datos no esté en blanco.";
 "msg_chart_delete_dataset_confrm" = "Quieres eliminar el conjunto de datos ";
 "msg_chart_valid_dataset_value" = "El valor del conjunto de datos debe ser un número válido.\nIngrese un número válido.";
-"msg_form_updated_other_tech_pull_first" = "%@ ha sido actualizado por otros técnicos, por lo que es necesario extraerlo del servidor";
+"msg_form_updated_other_tech_pull_first" = "%@ fue actualizado por otro técnico o dispositivo. Tus cambios sin guardar en esta sección se reemplazarán con la versión más reciente del servidor.";
 "msg_select_reasons_all_deficiencies" = "Por favor seleccione los motivos de todas las deficiencias.";
 "msg_are_sure_data_lost" = "¿Está seguro? Los datos no guardados se perderían";
+"msg_are_sure_upload_in_progress" = "¿Está seguro? Los datos no guardados se perderían, y los archivos adjuntos que aún se están cargando no quedarán vinculados a este formulario";
 "msg_Invalid_add_row" = "Valor de agregar fila no válido";
 "msg_add_row_non_Zero" = "Agregar valor de fila debe ser distinto de cero";
 "msg_add_row_max_ten" = "Se pueden agregar un máximo de 10 filas a la vez.";
@@ -147,6 +165,7 @@
 "msg_formNameNotBlank" = "Asegúrese de que el nombre del formulario no esté en blanco.";
 "lbl_Name" = "Nombre";
 "lbl_Something_went_wrong" = "algo salió mal";
+"msg_form_sync_failed_saved_locally" = "No se pudieron guardar los cambios. Sus cambios están guardados en este dispositivo. Inténtelo de nuevo más tarde.";
 "please_wait" = "Por favor espera...";
 "Loading" = "Cargando...";
 "Saving" = "Ahorro";
@@ -195,8 +214,49 @@
 "lbl_Toggle_all_columns_hint" = "Cuando está activado, todos los interruptores de columna están encendidos. Cuando está desactivado, todos los interruptores de columna están apagados.";
 "lbl_showing_rows_format" = "Mostrando {shown} de {total} filas";
 "msg_restore_unsaved_changes" = "Tienes cambios sin guardar de una sesión anterior. ¿Te gustaría restaurarlos?";
+"lbl_autofill_row_picker_description" = "Describe en voz alta los valores de las columnas de la fila; relacionaremos lo que digas y te lo mostraremos para revisión antes de guardar nada.";
+"lbl_autofill_row_onboarding_subtitle" = "Describe en voz alta los valores de las columnas de la fila; relacionaremos lo que digas para que puedas revisar y guardar más rápido.";
+"lbl_autofill_row_discovery_subtitle" = "Toca aquí para completar automáticamente esta fila con tu voz";
+"lbl_autofill_section_onboarding_subtitle" = "Describe en voz alta los valores de los campos de la sección; relacionaremos lo que digas con sus campos para que puedas revisar y guardar más rápido.";
+"lbl_autofill_offline_title" = "Sin conexión a internet";
+"lbl_autofill_offline_message" = "El autocompletado necesita conexión a internet. Conéctate e inténtalo de nuevo.";
+"lbl_autofill_section_panel_title" = "Autocompletar sección";
+"lbl_autofill_row_panel_title" = "Autocompletar fila";
+"lbl_autofill_rows_panel_title" = "Autocompletar filas";
+"lbl_autofill_section_button_a11y" = "Autocompletar sección";
+"lbl_autofill_row_button_a11y" = "Autocompletar esta fila";
+"lbl_autofill_info_title" = "El autocompletado por voz funciona con";
+"lbl_autofill_section_info_message" = "• Campos de texto, número, fecha, hora y año\n• Áreas de texto\n• Listas desplegables, botones de opción y casillas\n• Tipo de deficiencia (Sí/No/N/A)";
+"lbl_autofill_row_info_message" = "• Columnas de texto, número, fecha, hora y año\n• Áreas de texto\n• Listas desplegables, botones de opción y casillas\n• Tipo de deficiencia (Sí/No/N/A)";
 "Restore" = "Restaurar";
 "Discard" = "Descartar";
-"msg_table_autosave_hint" = "El guardado automático está activado. Si la aplicación se cierra inesperadamente mientras completa esta tabla, regrese aquí para restaurar sus datos.";
+"msg_table_autosave_hint" = "El guardado automático está activado, así que nunca perderá su avance. Sus entradas en la tabla se mantienen seguras y puede regresar aquí en cualquier momento para restaurar sus datos y continuar donde lo dejó.";
 
 "msg_section_media_limit_reached" = "Ha alcanzado el límite máximo de %d archivos para la sección '%@'.";
+
+"Select asset type" = "Seleccionar tipo de activo";
+
+"No ticket asset types are available. Refresh the ticket assets while online." = "No hay tipos de activos disponibles para este ticket. Actualiza los activos del ticket cuando tengas conexión.";
+
+"Form saved" = "Formulario guardado";
+
+"View table" = "Ver tabla";
+
+"Add row" = "Agregar fila";
+
+"msg_compliance_form_exists" = "Este ticket ya tiene un formulario de cumplimiento para este tipo de activo. Se abrirá ahora.";
+
+"msg_no_grouped_asset_forms" = "Todavía no hay formularios de activos agrupados en este formulario.";
+
+"msg_open_asset_form_confirm" = "¿Abrir este formulario de activo? Se perderán los cambios no guardados en este formulario.";
+
+"lbl_open_existing_compliance_form" = "Abrir formulario existente";
+
+/* Cancel prompt: tables whose unsaved rows Cancel deletes */
+"msg_cancel_table_rows_one" = "%1$@ tiene %2$d filas de tabla que nunca se guardaron.";
+"msg_cancel_table_rows_one_single" = "%@ tiene 1 fila de tabla que nunca se guardó.";
+"msg_cancel_table_rows_other" = "%d tablas tienen filas que nunca se guardaron:";
+"msg_cancel_table_rows_item" = "• %1$@ (%2$d filas)";
+"msg_cancel_table_rows_item_single" = "• %@ (1 fila)";
+"msg_cancel_table_rows_more" = "+ %d más";
+"msg_cancel_table_rows_loss" = "Si cancelas, estas filas y cualquier otro cambio sin guardar se perderán permanentemente.";

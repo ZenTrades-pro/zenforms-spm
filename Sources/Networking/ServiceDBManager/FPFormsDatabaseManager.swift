@@ -186,6 +186,7 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
             insertQuery += "\(FPColumn.templateId),"
         }
        
+        insertQuery += "hasFormTypeMetadata,formType,assetTypeId,parentFpFormId,assetFormIds,assetId,scheduleId,"
         insertQuery += "\(FPColumn.isSigned),"
         insertQuery += "\(FPColumn.isAnalysed),"
         insertQuery += "\(FPColumn.isSyncedToServer),"
@@ -245,6 +246,7 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
             insertQuery += "'\(templateId)',"
         }
         
+        insertQuery += "\(form.hasFormTypeMetadata ? 1 : 0),'\(form.formType.rawValue)',\(form.assetTypeId?.stringValue ?? "NULL"),\(form.parentFpFormId?.stringValue ?? "NULL"),'[\(form.assetFormIds.map(\.stringValue).joined(separator: ","))]',\(form.assetId?.stringValue ?? "NULL"),\(form.scheduleId?.stringValue ?? "NULL"),"
         insertQuery += "'\(form.isSigned ?? false ? 1:0)',"
         insertQuery += "'\(form.isAnalysed ?? false ? 1:0)',"
         insertQuery += "'\(form.isSyncedToServer ?? false ? 1:0)',"
@@ -274,6 +276,11 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
     }
     func getUpdateBaseQuery(form: FPForms, ticketId: NSNumber, moduleId: Int, sectionDelta:Bool = false) -> String {
         var updateQuery = self.getUpdateQuery()
+        if form.hasFormTypeMetadata {
+            updateQuery += "hasFormTypeMetadata=1,formType='\(form.formType.rawValue)',assetTypeId=\(form.assetTypeId?.stringValue ?? "NULL"),parentFpFormId=\(form.parentFpFormId?.stringValue ?? "NULL"),assetFormIds='[\(form.assetFormIds.map(\.stringValue).joined(separator: ","))]',"
+        }
+        if let assetId = form.assetId { updateQuery += "assetId=\(assetId)," }
+        if let scheduleId = form.scheduleId { updateQuery += "scheduleId=\(scheduleId)," }
         
         if let localLastUpdatedAt = form.locallyUpdatedAt {
             updateQuery += "\(FPColumn.locallyUpdatedAt)='\(localLastUpdatedAt)',"
@@ -502,19 +509,21 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
         FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([query], dbManager: self) { completion($0) }
     }
 
-    func updateForm(form: FPForms, ticketId: NSNumber, moduleId: Int, shouldUpdateBySqliteId: Bool, sectionDelta:Bool = false, completion: @escaping FormCompletionHandler) {
+    func updateForm(form: FPForms, ticketId: NSNumber, moduleId: Int, shouldUpdateBySqliteId: Bool, sectionDelta:Bool = false, keepUnsyncedLocalSections: Bool = false, completion: @escaping FormCompletionHandler) {
         var updateQuery = ""
         if shouldUpdateBySqliteId {
             if let sqliteId = form.sqliteId {
                 updateQuery = self.getUpdateQuery(form: form, sqliteId: sqliteId, ticketId: ticketId, moduleId: moduleId, sectionDelta: sectionDelta)
             }else {
                 completion(form, false)
+                return
             }
         }else {
             if let objectId = form.objectId {
                 updateQuery = self.getUpdateQuery(form: form, objectId: objectId, ticketId: ticketId, moduleId: moduleId, sectionDelta: sectionDelta)
             }else {
                 completion(form, false)
+                return
             }
         }
         FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([updateQuery], dbManager: self) { success in
@@ -548,12 +557,55 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
                             
                         }else{
                             let localSections = FPSectionDetailsDatabaseManager().fetchSectionDetailsOR(for: form.sqliteId ?? 0, moduleEntityId: form.objectId ?? "0", moduleId)
-                            FPSectionDetailsDatabaseManager().deleteSectionDetails(forArray: localSections)
                             
-                            FPSectionDetailsDatabaseManager().insertSectionDetails(newSections, form.sqliteId ?? 0) { nsections in
+                            // A duplicated/scanned section has no server id until it is saved, so the server
+                            // payload can never contain it. Replacing it here would silently drop the section
+                            // and every row entered in it, so keep it and only replace what the server owns.
+                            // Skip any whose row the caller already supplies (matched by local id): callers that rebuild
+                            // the form from the in-memory holder pass those sections in, and re-inserting them below
+                            // would otherwise leave two rows for the same section.
+                            //
+                            // keepUnsyncedLocalSections (bulk pull only): ALSO keep a section that has a server id but
+                            // unsaved local edits (e.g. its last push failed), so a pull cannot overwrite it.
+                            let unsavedLocalSections = localSections.filter { local in
+                                guard !local.isSyncedToServer,
+                                      !newSections.contains(where: { $0.sqliteId != nil && $0.sqliteId == local.sqliteId }) else { return false }
+                                if local.objectId == nil { return true }   // original rule, unchanged
+                                return keepUnsyncedLocalSections            // new rule, bulk pull only
+                            }
+                            let replaceableLocalSections = localSections.filter { local in
+                                !unsavedLocalSections.contains(where: { $0 === local })
+                            }
+                            // Don't re-insert the server copy of a section we are keeping.
+                            let sectionsToInsert = keepUnsyncedLocalSections
+                            ? newSections.filter { server in
+                                !unsavedLocalSections.contains(where: { local in
+                                    guard let a = local.objectId, let b = server.objectId else { return false }
+                                    return a == b
+                                })
+                            }
+                            : newSections
+                            
+                            FPSectionDetailsDatabaseManager().deleteSectionDetails(forArray: replaceableLocalSections)
+                            FPSectionDetailsDatabaseManager().insertSectionDetails(sectionsToInsert, form.sqliteId ?? 0) { nsections in
                                 form.sections = []
                                 form.sections?.append(contentsOf: nsections)
-                                completion(form, success)
+                                form.sections?.append(contentsOf: unsavedLocalSections)
+                                if unsavedLocalSections.isEmpty {
+                                    completion(form, success)
+                                    return
+                                }
+
+                                guard let sqliteId = form.sqliteId else {
+                                    completion(form, success)
+                                    return
+                                }
+
+                                markFormUnsynced(sqliteId: sqliteId) { formSyncSuccess in
+                                    form.isSyncedToServer = false
+                                    let finalSuccess = success && formSyncSuccess
+                                    completion(form, finalSuccess)
+                                }
                             }
                         }
                     }
@@ -563,6 +615,17 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
             }else {
                 completion(form, success)
             }
+        }
+    }
+    
+    private func markFormUnsynced(sqliteId: NSNumber, completion: @escaping successCompletionHandler) {
+        let query = """
+        UPDATE \(FPFormsDatabaseManager.getTableName())
+        SET \(FPColumn.isSyncedToServer)='0'
+        WHERE \(FPColumn.sqliteId)=\(sqliteId)
+        """
+        FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([query], dbManager: self) { success in
+            completion(success)
         }
     }
     
@@ -592,12 +655,14 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
                 updateQuery = self.getUpdateQuery(form: form, sqliteId: sqliteId, ticketId: ticketId, moduleId: moduleId)
             }else {
                 completion(false)
+                return
             }
         }else {
             if let objectId = form.objectId {
                 updateQuery = self.getUpdateQuery(form: form, objectId: objectId, ticketId: ticketId, moduleId: moduleId)
             }else {
                 completion(false)
+                return
             }
         }
         FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([updateQuery], dbManager: self) { success in
@@ -624,25 +689,7 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
             completion(success)
         }
     }
-    
-    func xfetchFPFormTemplatesFromLocal( completion: @escaping fetchFormsCompletionHandler) {
-            FPLocalDatabaseManager.shared.executeQuery(self.getFetchTemplateQuery(moduleId: FPFormTemplateModuleId), dbManager: self) { results in
-                var formsArray = [FPForms]()
-                for dict in results {
-                    let form = FPForms(dict: dict, isForLocal: false)
-                    form.sections = [FPSectionDetails]()
-                    if let strId = form.objectId{
-                        let sections = FPSectionDetailsTemplateDatabaseManager().fetchSectionDetails(for: strId)
-                        form.sections?.append(contentsOf: sections)
-                        if let sections = form.sections, sections.count > 0 {
-                            formsArray.append(form)
-                        }
-                    }
-                }
-                completion(formsArray)
-            }
-            
-        }
+
     
     func fetchFPFormTemplatesFromLocal( completion: @escaping fetchFormsCompletionHandler) {
         FPLocalDatabaseManager.shared.executeQuery(self.getFetchTemplateQuery(moduleId: FPFormTemplateModuleId), dbManager: self) { results in
@@ -687,34 +734,7 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
             }
         }
     }
- 
-    func xfetchFormsFromLocal(ticketId: NSNumber, moduleId: Int, completion: @escaping fetchFormsCompletionHandler) {
-        FPLocalDatabaseManager.shared.executeQuery(self.getFetchQuery(ticketId: ticketId, moduleId: moduleId), dbManager: self) { results in
-            var formArray = [FPForms]()
-            for item in results {
-                let form = FPForms(dict: item, isForLocal: false)
-                 if moduleId == FPFormMduleId {
-                    // for non template
-                    let sections = FPSectionDetailsDatabaseManager().fetchSectionDetailsOR(for: form.sqliteId ?? 0, moduleEntityId: form.objectId ?? "0", moduleId)
-                    if sections.count > 0 {
-                        form.sections = sections
-                        formArray.append(form)
-                    }
-                    
-                }else if moduleId == FPFormTemplateModuleId {
-                    var sections:[FPSectionDetails]?
-                    if let objectId = form.objectId {
-                        sections = FPSectionDetailsTemplateDatabaseManager().fetchSectionDetails(for: objectId)
-                    }
-                    if let sections = sections, sections.count > 0 {
-                        form.sections = sections
-                        formArray.append(form)
-                    }
-                }
-            }
-            completion(formArray)
-        }
-    }
+
     
     func fetchFormsFromLocal(ticketId: NSNumber, moduleId: Int, completion: @escaping fetchFormsCompletionHandler) {
         FPLocalDatabaseManager.shared.executeQuery(self.getFetchQuery(ticketId: ticketId, moduleId: moduleId), dbManager: self) { results in
@@ -972,7 +992,7 @@ extension FPFormsDatabaseManager{
                         return
                     }
                     form.sqliteId = sqliteIdInNum
-                    self.updateForm(form: form, ticketId: ticketId, moduleId: FPFormMduleId, shouldUpdateBySqliteId: false) { form, success in
+                    self.updateForm(form: form, ticketId: ticketId, moduleId: FPFormMduleId, shouldUpdateBySqliteId: false, keepUnsyncedLocalSections: true) { form, success in
                         completionHandler(success)
                     }
                    

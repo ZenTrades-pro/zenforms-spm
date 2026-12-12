@@ -28,6 +28,8 @@ internal var strUserName:String = ""
 internal var strUserId:String = ""
 
 internal var ticketId:NSNumber?
+/// The ticket's display number (e.g. "#009658"), when the host passes it; only used in the voice autofill log.
+internal var ticketNumberText:String?
 internal var serviceAddressId:NSNumber?
 internal var isAssetENABLED = false
 internal var isFromCoPILOT = false
@@ -82,12 +84,37 @@ public protocol ZenFormsLogDelegate: AnyObject {
 public protocol ZenFormsFailedFilesTrackingDelegate: AnyObject {
     /// Called when a file upload fails and should be tracked for cleanup
     func trackFailedUpload(filePath: String)
-    
+
     /// Called when a file upload succeeds and should be removed from tracking
     func removeFromTracking(filePath: String)
-    
+
     /// Called when form view controller deinits to cleanup all tracked failed uploads
     func cleanupAllTrackedFailedUploads()
+
+    /// Cleans up only the failed uploads tracked at these specific file paths, leaving every
+    /// other pending failed upload (from this or any other session/feature) untouched. Mirrors
+    /// the sessionFailedFilePaths pattern the main app already uses elsewhere (Notes, Asset,
+    /// Deficiency, Billing each keep their own local list and clean up only those paths on their
+    /// own deinit); this exists so this package can do the same without depending on
+    /// `cleanupAllTrackedFailedUploads()`, which is a global, unscoped sweep across every
+    /// feature that shares the same tracker.
+    func cleanupFailedUploads(filePaths: [String])
+
+    /// Schedules a form attachment for host cleanup once it is old and unreferenced.
+    func trackDeferredAttachmentCleanup(filePath: String)
+}
+
+// Default implementation so this package's fix — no longer calling the abrupt, global
+// cleanupAllTrackedFailedUploads() from a form's deinit — doesn't require the host app to have
+// updated its delegate conformance yet. A host app that hasn't implemented this will get a no-op
+// (i.e. today's behavior minus the destructive global wipe); one that has implemented it gets
+// the real, scoped cleanup immediately.
+public extension ZenFormsFailedFilesTrackingDelegate {
+    func trackDeferredAttachmentCleanup(filePath: String) {}
+
+    func cleanupFailedUploads(filePaths: [String]) {
+        // No-op until the host app opts in with its own implementation.
+    }
 }
 
 public enum ZenFormsBundle {
@@ -104,6 +131,12 @@ public final class ZenForms {
     public weak var logDelegate: ZenFormsLogDelegate?
     public weak var failedFilesTrackingDelegate: ZenFormsFailedFilesTrackingDelegate?
 
+    /// Controls whether the poor-network quality check runs before attachment uploads.
+    /// Set this from Firebase Remote Config after fetching remote values, e.g.:
+    ///   ZenForms.shared.isPoorNetworkCheckEnabled = remoteConfig.bool(forKey: "poor_network_check_enabled")
+    /// Defaults to true (check enabled).
+    public var isPoorNetworkCheckEnabled: Bool = true
+
     public static let shared = ZenForms()
     
     private init() {
@@ -117,6 +150,11 @@ public final class ZenForms {
         DispatchQueue.global(qos: .utility).async {
             FPTableDraftDatabaseManager().deleteOrphanedDrafts()
         }
+    }
+
+    /// Protects persisted form attachments from host-level orphan cleanup.
+    public class func shouldRetainAttachmentSource(atPath path: String) -> Bool {
+        FPLocalDatabaseManager.shared.mayReferenceAttachment(atPath: path)
     }
 
     /// Call on logout — removes all table draft data so stale restore prompts never appear for the next user.
@@ -141,7 +179,30 @@ public final class ZenForms {
         isEnableReasonAICell = userInfo.isEnableReasonAICell
     }
     
+    public static var assetInspectionEnabled = false
+    public static var assetTokenContextProvider: ((FPForms, NSNumber?, @escaping (FPAssetTokenContext?) -> Void) -> Void)?
+    public static var openExistingAssetTypeForm: ((String, NSNumber) -> Void)?
+    /// Opens an asset form (form id, ticket id) from a compliance form's asset form table. The host dismisses
+    /// the open form first.
+    public static var openAssetForm: ((String, NSNumber) -> Void)?
+
     public func openForm(_ controller:UIViewController, form:FPForms, isNew:Bool, isPreviousForm:Bool, isFromHistory:Bool, isAssetEnabled:Bool, isFromCoPilot: Bool = false) {
+        // With asset inspection on, the template decides read-only sections and the asset form table's
+        // options, so read them from the cached template before the form is shown.
+        if Self.assetInspectionEnabled, let templateId = form.templateId, !templateId.isEmpty {
+            FPSectionDetailsTemplateDatabaseManager().fetchSectionDetailsForTemplates(templateIds: [templateId]) { [weak self, weak controller] sections in
+                DispatchQueue.main.async {
+                    guard let self, let controller else { return }
+                    form.applyTemplateInspectionOptions(sections[templateId] ?? [], refreshTableMapping: isNew && form.sqliteId == nil)
+                    self.presentForm(controller, form: form, isNew: isNew, isPreviousForm: isPreviousForm, isFromHistory: isFromHistory, isAssetEnabled: isAssetEnabled, isFromCoPilot: isFromCoPilot)
+                }
+            }
+            return
+        }
+        presentForm(controller, form: form, isNew: isNew, isPreviousForm: isPreviousForm, isFromHistory: isFromHistory, isAssetEnabled: isAssetEnabled, isFromCoPilot: isFromCoPilot)
+    }
+
+    private func presentForm(_ controller:UIViewController, form:FPForms, isNew:Bool, isPreviousForm:Bool, isFromHistory:Bool, isAssetEnabled:Bool, isFromCoPilot: Bool) {
         let viewController:FPFormViewController = FPFormViewController(nibName:"FPFormViewController", bundle: ZenFormsBundle.bundle)
         viewController.customForm = form
         viewController.isAnalysed = form.isAnalysed ?? true || form.isSigned ?? false
@@ -150,10 +211,10 @@ public final class ZenForms {
         viewController.isNew = isNew
         viewController.isFromHistory = isFromHistory
         viewController.isPreviousForm = isPreviousForm
-        viewController.isAssetEnabled = isAssetEnabled
+        viewController.isAssetEnabled = isAssetEnabled && (!Self.assetInspectionEnabled || form.formType == .individualAsset)
         viewController.delegate = controller as? ZenFormsDelegate
         viewController.linkingDelegate = controller as? ZenFormsAssetLinkingDelegate
-        isAssetENABLED = isAssetEnabled
+        isAssetENABLED = isAssetEnabled && (!Self.assetInspectionEnabled || form.formType == .individualAsset)
         isFromCoPILOT = isFromCoPilot
         viewController.modalPresentationStyle = .overFullScreen
 //        let navVc = ZTLIBNavigationController(rootViewController:viewController)
@@ -169,6 +230,13 @@ public final class ZenForms {
     /// Call from the host app's didReceiveMemoryWarning to release in-memory form caches.
     public func clearFormCaches() {
         FPFormDataHolder.shared.clearFormCaches()
+    }
+
+    /// More aggressive memory-pressure release — clears all caches including filesAtIndex
+    /// (5–20 MB SSMedia payloads) except for the currently-visible section.
+    /// Prefer this over clearFormCaches() in didReceiveMemoryWarning.
+    public func clearFormCachesUnderPressure(keepSection currentSection: Int = 0) {
+        FPFormDataHolder.shared.clearFormCachesUnderPressure(keepSection: currentSection)
     }
 
     /// Apply per-section media limit values sourced from the host app's remote config.
@@ -193,7 +261,7 @@ public final class ZenForms {
     }
    
     public func syncZenForm(form:FPForms, syncDelegate: ZenFormsSyncAssetLinkingDelegate?, isAssetEnabled:Bool , completion: @escaping (_ form: FPForms?, _ success: Bool) -> ()){
-        isAssetENABLED = isAssetEnabled
+        isAssetENABLED = isAssetEnabled && (!Self.assetInspectionEnabled || form.formType == .individualAsset)
         FPFormsServiceManager.getFilesFromForm(form: form)
         FPFormsServiceManager.uploadMediasAttached { status in
             FPFormsServiceManager.uploadTableAttachments { status in
@@ -207,7 +275,7 @@ public final class ZenForms {
                             completion(form, true)
                         }else {
                             DispatchQueue.main.async {
-                                FPUtility.printErrorAndShowAlert(error: error)
+                                FPUtility.showSaveFailedAlert(error: error)
                             }
                             completion(nil, false)
                         }
@@ -223,8 +291,8 @@ public final class ZenForms {
         }
     }
     
-    public func getZenFormDetails(formId: String,ticketId:NSNumber, showLoader: Bool, isUpdateToLocal: Bool = false, completion: @escaping  (_ form: FPForms) -> Void) {
-        FPFormsServiceManager.getFPFormDetails(formId: formId, ticketId: ticketId, showLoader: showLoader) { form in
+    public func getZenFormDetails(formId: String,ticketId:NSNumber, showLoader: Bool, isUpdateToLocal: Bool = false, includeAssetFormRows: Bool = false, completion: @escaping  (_ form: FPForms) -> Void) {
+        FPFormsServiceManager.getFPFormDetails(formId: formId, ticketId: ticketId, showLoader: showLoader, isUpdateToLocal: isUpdateToLocal, includeAssetFormRows: includeAssetFormRows) { form in
             completion(form)
         }
     }
@@ -283,6 +351,13 @@ public final class ZenForms {
             }else{
                 completion("")
             }
+        }
+    }
+
+    /// For a refresh the user did not ask for (a background sync): a failure shows no alert.
+    public class func fetchZenFormTemplates(shouldFetchOnline:Bool, showLoader: Bool, isOnlyActive:Bool, isBackground: Bool, completion: @escaping (_ forms: [FPForms]) -> ()) {
+        FPFormsServiceManager.getFPFormTemplates(shouldFetchOnline: shouldFetchOnline, showLoader: showLoader, isOnlyActive: isOnlyActive, isBackground: isBackground) { forms, _error in
+            completion(forms)
         }
     }
 
@@ -372,8 +447,10 @@ public final class ZenForms {
         FPFormsServiceManager.queryInspectionFormsFor(ticketId: ticketId, params: params, showLoader: showLoader, completion: completion)
     }
     
-    public class func upsertInspectionFormsFor(ticketId:NSNumber, inspectionForms:[FPForms], completion:@escaping (_ forms: [FPForms]?) -> ()) {
-        FPFormsServiceManager.upsertInspectionFormsFor(ticketId: ticketId, forms: inspectionForms, completion: completion)
+    /// Call on a memory warning: successful network/database logs from this package are skipped for `seconds`.
+    /// Error logs are unaffected.
+    public class func suppressSuccessLogs(for seconds: TimeInterval) {
+        FPLogGate.suppress(for: seconds)
     }
 
     public class func deleteFPForms(ticketId: NSNumber, forms: [FPForms], deleteDeficiencies:Bool, showLoader: Bool, completion: @escaping ((_ success: Bool, _ error: Error?) -> ())) {
@@ -439,7 +516,12 @@ public final class ZenForms {
  
 public class ZenFormsBuilder: NSObject{
     
-    public func feedTicketandServiceAddressInfo(ticketID:NSNumber?, serviceAddressID:NSNumber?) {
+    public func feedTicketandServiceAddressInfo(ticketID:NSNumber?, serviceAddressID:NSNumber?, ticketNumber:String? = nil) {
+        if let ticketNumber {
+            ticketNumberText = ticketNumber
+        } else if ticketID != ticketId {
+            ticketNumberText = nil
+        }
         ticketId =  ticketID
         serviceAddressId =  serviceAddressID
     }

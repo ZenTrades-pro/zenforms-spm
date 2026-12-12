@@ -12,7 +12,7 @@ import Speech
 internal let Reason_cell_DATE_STRING_FORMAT:String = "dd MMM yyyy"
 
 class FPReasonAiCell : UITableViewCell {
-    var delegate:PFFileInputDelegate?
+    weak var delegate:PFFileInputDelegate?
     @IBOutlet weak var collectionViewImage: UICollectionView!
     @IBOutlet weak var collectionViewSuggestion: UICollectionView!
     @IBOutlet weak var collectionViewCheckList: UICollectionView!
@@ -39,7 +39,7 @@ class FPReasonAiCell : UITableViewCell {
     var aiSuggestionData = [String]()
     var onItemsRemoved: ((Int)->())?
     var severityKey: String?
-    var zenFormDelegate: ZenFormsDelegate?
+    weak var zenFormDelegate: ZenFormsDelegate?
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: FPUtility.getCurrentLanguageidentifier())) // Set your locale
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -49,7 +49,7 @@ class FPReasonAiCell : UITableViewCell {
     var severityData = [["param":"CRITICAL","data":FPLocalizationHelper.localize("lbl_Critical")],["param":"NON_CRITICAL","data":FPLocalizationHelper.localize("lbl_Non_Critical")],["param":"IMPAIRMENTS_FOUND","data":FPLocalizationHelper.localize("lbl_Impairments_Found")],["param":"NO_DEFICIENCY","data":FPLocalizationHelper.localize("lbl_No_Deficiency")]]
     var checkListData: [String: Any] = ["Size": false,"Device Type": false,"Quantity": false,"Model": false,"Brand":false]
 
-    var delegate1: CustomReasonTextFieldTableViewCellDelegate?
+    weak var delegate1: CustomReasonTextFieldTableViewCellDelegate?
     override func awakeFromNib() {
         super.awakeFromNib()
         // Initialization code
@@ -436,23 +436,26 @@ class FPReasonAiCell : UITableViewCell {
             
             self.delegate1?.updateCustomAiSuggestionWith()
             let checkListArray = self.checkListData.map({$0.key})
-            FPFormsServiceManager.getRecommendationCheckList(recommendation: self.recommendationTextField.text ?? "",checkListData: checkListArray, completion: { result , error in
-                if let error = error{
+            FPFormsServiceManager.getRecommendationCheckList(recommendation: self.recommendationTextField.text ?? "",checkListData: checkListArray, completion: { [weak self] result , error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let _ = error{
 //                    FPUtility.showErrorMessage(nil, withTitle: "", withWarningMessage: error.localizedDescription)
-                    self.checkListView.isHidden = true
-                    return
+                        self.checkListView.isHidden = true
+                        return
+                    }
+                    if result.count != 0{
+                        self.checkListData = result
+                        self.checkListView.isHidden = false
+                        FPFormDataHolder.shared.saveAiCheckList(checkList: self.checkListData, indexPath: self.indexPath!)
+                    }
+                    let progressData = self.checkListData.map({$0.value}).filter({($0 as? Bool ?? false) == true})
+                    self.circelProgress.totalProgress = CGFloat(self.checkListData.count)
+                    self.circelProgressMainView.isHidden = false
+                    self.circelProgress.currentProgress = CGFloat(progressData.count)
+                    self.collectionViewCheckList.reloadData()
+                    self.delegate1?.updateCustomAiSuggestionWith()
                 }
-                if result.count != 0{
-                    self.checkListData = result
-                    self.checkListView.isHidden = false
-                    FPFormDataHolder.shared.saveAiCheckList(checkList: self.checkListData, indexPath: self.indexPath!)
-                }
-                let progressData = self.checkListData.map({$0.value}).filter({($0 as? Bool ?? false) == true})
-                self.circelProgress.totalProgress = CGFloat(self.checkListData.count)
-                self.circelProgressMainView.isHidden = false
-                self.circelProgress.currentProgress = CGFloat(progressData.count)
-                self.collectionViewCheckList.reloadData()
-                self.delegate1?.updateCustomAiSuggestionWith()
             })
         }else{
             // Adding this From Swimmer Loading animation
@@ -507,9 +510,35 @@ extension FPReasonAiCell : UICollectionViewDelegate, UICollectionViewDataSource,
                 )
             } else {
                 let filePath = ssMediaArray[safe: indexPath.row]?.filePath ?? ""
-                cell.fpImageView.image = UIImage(contentsOfFile: filePath)
+                
+                // Optimized Image Decoding via Downsampling
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let fileURL = URL(fileURLWithPath: filePath)
+                    let options: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceShouldCacheImmediately: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 100 // Cell is 50x50, so 100 for @2x
+                    ]
+                    
+                    if let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
+                       let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                        let finalImage = UIImage(cgImage: cgImage)
+                        DispatchQueue.main.async {
+                            // Verify cell hasnt been reused before applying
+                            if let currentCell = collectionView.cellForItem(at: indexPath) as? FPImageCollectionViewCell {
+                                currentCell.fpImageView.image = finalImage
+                            }
+                        }
+                    } else {
+                        DispatchQueue.main.async {
+                            cell.fpImageView.image = UIImage(named: "image-placeholder")
+                        }
+                    }
+                }
             }
-            cell.onItemsRemoved = {
+            cell.onItemsRemoved = { [weak self] in
+                guard let self = self else { return }
                 if let files = FPFormDataHolder.shared.getFiledFilesArray()[self.indexPath!], let index = files.firstIndex(where:{$0.name == self.ssMediaArray[safe:indexPath.row]?.name}), let media = FPFormDataHolder.shared.getFiledFilesArray()[self.indexPath!]?[index], FPUtility.isConnectedToNetwork() ||  media.id == nil {
                     FPFormDataHolder.shared.removeMediaAt(indexPath: self.indexPath!, index: index)
                     self.onItemsRemoved?(index)
@@ -560,7 +589,9 @@ extension FPReasonAiCell : UICollectionViewDelegate, UICollectionViewDataSource,
     
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         if collectionView == self.collectionViewImage{
-            self.fileItemDidTapped(self.ssMediaArray[safe:indexPath.row]?.name ?? "")
+            guard ssMediaArray.indices.contains(indexPath.row),
+                  let presenter = FPUtility.topViewController() else { return }
+            FPMedia.presentAttachmentGallery(ssMediaArray, selectedIndex: indexPath.row, from: presenter)
         } else if collectionView == self.collectionViewSuggestion{
             self.recommendationTextField.text = aiSuggestionData[safe:indexPath.row]
             self.setRecommendationChecklist()
@@ -571,39 +602,6 @@ extension FPReasonAiCell : UICollectionViewDelegate, UICollectionViewDataSource,
             self.delegate1?.updateCustomAiSuggestionWith()
         }
     }
-    fileprivate func fileItemDidTapped(_ title: String) {
-        if let ssMedia = FPFormDataHolder.shared.getFiledFilesArray()[indexPath!]?.first(where: {$0.name == title}), FPUtility.isConnectedToNetwork() ||  ssMedia.id == nil {
-            let fileManager = FileManager.default
-            let documentsUrl = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            var url = documentsUrl.appendingPathComponent(ssMedia.name)
-                        if fileManager.fileExists(atPath: url.path){
-                let documentInteractionController = UIDocumentInteractionController(url: url)
-                documentInteractionController.delegate = self
-                documentInteractionController.presentPreview(animated: true)
-            } else if let serverUrl = ssMedia.serverUrl {
-                FPUtility.showHUDWithLoadingMessage()
-                FPUtility.downloadAnyData(from: serverUrl) { image  in
-                    do {
-                        let documentDirectory = try fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:false)
-                        let ext : String = URL.init(string: serverUrl)?.pathExtension ?? ""
-                        url = documentDirectory.appendingPathComponent("\(UUID().uuidString)_downloaded.\(ext)")
-                        try image?.write(to: url)
-                        let documentInteractionController = UIDocumentInteractionController(url: url)
-                        documentInteractionController.delegate = self
-                        DispatchQueue.main.async {
-                            documentInteractionController.presentPreview(animated: true)
-                        }
-                    } catch{
-                        print(error)
-                    }
-                    FPUtility.hideHUD()
-                }
-            }
-        } else {
-            _  = FPUtility.showAlertController(title:FPLocalizationHelper.localize("alert_dialog_title"), message:FPLocalizationHelper.localize("msg_can_not_view_attachment_offline")){}
-        }
-    }
-    
 }
 
 extension FPReasonAiCell : UITextViewDelegate {
@@ -621,11 +619,5 @@ extension FPReasonAiCell : UITextViewDelegate {
         }else{
             self.setRecommendationChecklist()
         }
-    }
-}
-
-extension FPReasonAiCell:  UIDocumentInteractionControllerDelegate {
-    func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {
-        return FPUtility.topViewController() ?? UIViewController()
     }
 }

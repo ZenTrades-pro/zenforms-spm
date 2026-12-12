@@ -7,12 +7,22 @@
 //
 
 import Foundation
+import UIKit
 internal import SSMediaManager
 
 let FPFormMduleId = 33
 let FPFormTemplateModuleId = 32
 
 let commonFPFormTemplates = "fpFormTemplate"
+
+extension Notification.Name {
+    static let fpAttachmentUploadDidStart = Notification.Name("fpAttachmentUploadDidStart")
+    static let fpAttachmentUploadDidFinish = Notification.Name("fpAttachmentUploadDidFinish")
+}
+
+private enum FPUploadStatusNotificationKey {
+    static let fileName = "fileName"
+}
 
 class FPFormsServiceManager: NSObject {
     typealias completionHandler = () -> ()
@@ -24,7 +34,21 @@ class FPFormsServiceManager: NSObject {
     typealias GetRecomendationListWithError = (_ recomendation: [String], _ _error: Error?) -> ()
     typealias GetInspectionFormsCompletionBlock = (_ forms: [FPForms], _ total:Int, _ error: Error?) -> Void
     
-    static let serialQueueUpsertFPForms = DispatchQueue(label: "com.queue.serialQueueUpsertFPForms")
+    /// Serial queue used only by the common/fp/form/bulk save. Tagged so database logging can recognise
+    /// statements executed on it and summarise them (see FPBulkSaveLogScope).
+    static let serialQueueBulkInspectionFormsSave: DispatchQueue = {
+        let queue = DispatchQueue(label: "com.queue.serialQueueBulkInspectionFormsSave")
+        queue.setSpecific(key: FPBulkSaveLogScope.key, value: true)
+        return queue
+    }()
+
+    /// Serial queue used only to save downloaded form templates (common/fp/formtemplatecf/list).
+    /// Tagged like the bulk-save queue so its SQL statements are logged as one summary.
+    static let serialQueueFormTemplatesSave: DispatchQueue = {
+        let queue = DispatchQueue(label: "com.queue.serialQueueFormTemplatesSave")
+        queue.setSpecific(key: FPBulkSaveLogScope.key, value: true)
+        return queue
+    }()
 
     private static let fpformQueue = DispatchQueue(label: "com.fp.form.sync", qos: .userInitiated)
     
@@ -319,7 +343,7 @@ class FPFormsServiceManager: NSObject {
         var pendingUploads: [(indexPath: IndexPath, mediaIndex: Int, media: SSMedia)] = []
         for (indexPath, medias) in allFiles {
             for (idx, media) in medias.enumerated() {
-                if media.filePath != nil && (media.serverUrl == nil || media.serverUrl == "") {
+                if fpIsPendingUpload(media) {
                     pendingUploads.append((indexPath: indexPath, mediaIndex: idx, media: media))
                 }
             }
@@ -337,7 +361,7 @@ class FPFormsServiceManager: NSObject {
         var pendingUploads: [(indexPath: IndexPath, mediaIndex: Int, media: SSMedia)] = []
         for (indexPath, medias) in allFiles {
             for (idx, media) in medias.enumerated() {
-                if media.filePath != nil && (media.serverUrl == nil || media.serverUrl == "") {
+                if fpIsPendingUpload(media) {
                     pendingUploads.append((indexPath: indexPath, mediaIndex: idx, media: media))
                 }
             }
@@ -354,6 +378,154 @@ class FPFormsServiceManager: NSObject {
     //           Each completion kicks off the next pending item (all on main queue, no locks needed).
     private static let maxConcurrentUploads = 4
 
+    private static func uploadDisplayName(for media: SSMedia) -> String {
+        let normalized = media.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !normalized.isEmpty {
+            return normalized
+        }
+        if let filePath = media.filePath, !filePath.isEmpty {
+            return URL(fileURLWithPath: filePath).lastPathComponent
+        }
+        return FPLocalizationHelper.localize("lbl_attachment")
+    }
+    
+    /// Pending = a real, non-empty local path and no uploaded URL yet.
+    private static func fpIsPendingUpload(_ media: SSMedia) -> Bool {
+        guard let path = media.filePath, !path.isEmpty else { return false }
+        return (media.serverUrl ?? "").isEmpty
+    }
+
+    /// A file is only safe to upload if it exists and is not empty.
+    private static func fpIsUsableMediaFile(_ path: String?) -> Bool {
+        guard let path = path, !path.isEmpty,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              let size = attrs[.size] as? NSNumber else { return false }
+        return size.int64Value > 0
+    }
+
+    static func resolveUploadSource(_ path: String?) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        if fpIsUsableMediaFile(path) { return path }
+
+        // Older drafts can retain an absolute path from a previous app data container.
+        let savedURL = URL(fileURLWithPath: path)
+        let savedDirectory = savedURL.deletingLastPathComponent()
+        guard savedDirectory.lastPathComponent == "Documents",
+              UUID(uuidString: savedDirectory.deletingLastPathComponent().lastPathComponent) != nil,
+              let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+
+        let currentPath = documents.appendingPathComponent(savedURL.lastPathComponent).path
+        return fpIsUsableMediaFile(currentPath) ? currentPath : nil
+    }
+
+    private static func prepareMediaForUpload(
+        _ media: SSMedia,
+        context: String,
+        completion: @escaping (SSMedia?) -> Void
+    ) {
+        func fail(_ description: String, code: Int) {
+            let error = NSError(
+                domain: "ZenForms.MediaUpload", code: code,
+                userInfo: [NSLocalizedDescriptionKey: description]
+            )
+            FPUtility.logMediaWriteFailure(error, context: context)
+            completion(nil)
+        }
+
+        guard let sourcePath = resolveUploadSource(media.filePath) else {
+            // Keep completion asynchronous for batches of missing attachments.
+            DispatchQueue.main.async {
+                fail("Local attachment file is missing, empty, or not a regular file before compression",
+                     code: 1)
+            }
+            return
+        }
+
+        ZenForms.shared.failedFilesTrackingDelegate?.trackDeferredAttachmentCleanup(filePath: sourcePath)
+        var localMedia = media
+        localMedia.filePath = sourcePath
+        SSMediaManager.shared.compressMediaFile(media: localMedia) { compressedMedia, success in
+            let outputPath = compressedMedia.filePath ?? sourcePath
+            guard success else {
+                fail("Media compressor reported failure", code: 2)
+                return
+            }
+            guard fpIsUsableMediaFile(outputPath) else {
+                fail("Media compressor returned an unusable output file", code: 3)
+                return
+            }
+
+            var preparedMedia = compressedMedia
+            preparedMedia.filePath = outputPath
+            completion(preparedMedia)
+        }
+    }
+
+    private static let fpUploadFailedAlertFileNameLimit = 3
+
+    private static func fpShowUploadFailedAlert(count: Int, fileNames: [String] = []) {
+        DispatchQueue.main.async {
+            let key = "msg_attachment_upload_failed"
+            var text = FPLocalizationHelper.localize(key)
+            if text == key {
+                text = "Some attachments could not be uploaded. Check your connection and try again, or remove the attachment."
+            }
+
+            let visibleFileNames = Array(fileNames
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(fpUploadFailedAlertFileNameLimit))
+            let remainingCount = max(0, count - visibleFileNames.count)
+
+            var fileLines = visibleFileNames
+            if !fileLines.isEmpty, remainingCount > 0 { fileLines.append("+\(remainingCount) more") }
+
+            let plainMessage = fileLines.isEmpty
+                ? "\(text) (\(count))"
+                : text + "\n\n" + fileLines.joined(separator: "\n")
+
+            let alert = FPUtility.showAlertController(
+                title: FPLocalizationHelper.localize("error_dialog_title"),
+                message: plainMessage,
+                completion: nil)
+
+            // Full file names, one per line, a little smaller than the intro so a long name does not wrap.
+            guard !fileLines.isEmpty else { return }
+            let attributed = NSMutableAttributedString(
+                string: text + "\n\n",
+                attributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline), .foregroundColor: UIColor.label])
+            attributed.append(NSAttributedString(
+                string: fileLines.joined(separator: "\n"),
+                attributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.secondaryLabel]))
+            alert.setValue(attributed, forKey: "attributedMessage")
+        }
+    }
+
+    private static func postUploadStatusNotification(name: Notification.Name, media: SSMedia) {
+        let fileName = uploadDisplayName(for: media).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fileName.isEmpty else { return }
+
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: name,
+                object: nil,
+                userInfo: [FPUploadStatusNotificationKey.fileName: fileName]
+            )
+        }
+    }
+
+    private static func uploadSessionCheck() -> () -> Bool {
+        let session = FPFormDataHolder.shared.currentFormSessionId
+        let generation = FPFormDataHolder.shared.attachmentUploadGeneration
+        return {
+            FPFormDataHolder.shared.currentFormSessionId == session &&
+                FPFormDataHolder.shared.attachmentUploadGeneration == generation
+        }
+    }
+
     private static func compressAndUploadMedia(
         pendingUploads: [(indexPath: IndexPath, mediaIndex: Int, media: SSMedia)],
         completion: @escaping (_ status: Bool) -> Void
@@ -362,67 +534,81 @@ class FPFormsServiceManager: NSObject {
             DispatchQueue.main.async { completion(true) }
             return
         }
-        compressMediasSequentially(pendingUploads: pendingUploads) { compressedUploads in
+        let isCurrentSession = uploadSessionCheck()
+        compressMediasSequentially(pendingUploads: pendingUploads, isCurrentSession: isCurrentSession) { compressedUploads, compressionFailedFileNames in
             let group = DispatchGroup()
             var nextIndex = 0
+            // Files dropped before upload (compression failed / empty file) count as failures.
+            var failedCount = pendingUploads.count - compressedUploads.count
+            var failedFileNames = compressionFailedFileNames
 
-            // startNext() and all mutations of nextIndex run exclusively on main queue — no locks needed.
+            // startNext() and all mutations of nextIndex/failedCount run on main queue — no locks needed.
             func startNext() {
-                guard nextIndex < compressedUploads.count else { return }
+                guard isCurrentSession(), nextIndex < compressedUploads.count else { return }
                 let item = compressedUploads[nextIndex]
                 nextIndex += 1
                 group.enter()
+                postUploadStatusNotification(name: .fpAttachmentUploadDidStart, media: item.media)
                 SSMediaManager.shared.uploadCompressedFile(
                     media: item.media,
                     baseS3URL: s3EnvironmentString,
                     indexPath: item.indexPath,
                     index: item.mediaIndex
-                ) { json, data, response, error, indexPath, index in
-                    // FPFormDataHolder.shared is a struct singleton — always mutate on main queue.
+                ) { json, _, _, error, _, _ in
                     DispatchQueue.main.async {
-                        if error == nil, let s3URL = json?["s3URL"] as? String {
+                        defer {
+                            startNext()
+                            group.leave()
+                        }
+                        guard isCurrentSession() else { return }
+                        if error == nil, let s3URL = json?["s3URL"] as? String, !s3URL.isEmpty,
+                           FPFormDataHolder.shared.getFiledFilesArray()[item.indexPath]?[safe: item.mediaIndex] == item.original {
                             FPFormDataHolder.shared.updateServerUrl(
                                 url: s3URL,
-                                key: indexPath ?? item.indexPath,
-                                index: index ?? item.mediaIndex
+                                key: item.indexPath,
+                                index: item.mediaIndex,
+                                preparedMedia: item.media
                             )
-                            if let filePath = item.media.filePath {
-                                ZenForms.shared.failedFilesTrackingDelegate?.removeFromTracking(filePath: filePath)
-                            }
                         } else {
-                            if let filePath = item.media.filePath {
-                                ZenForms.shared.failedFilesTrackingDelegate?.trackFailedUpload(filePath: filePath)
-                            }
+                            failedCount += 1
+                            failedFileNames.append(uploadDisplayName(for: item.media))
                         }
-                        // Start next before leave so group count never hits 0 prematurely.
-                        startNext()
-                        group.leave()
+                        postUploadStatusNotification(name: .fpAttachmentUploadDidFinish, media: item.media)
                     }
                 }
             }
 
-            // Seed the initial window — at most maxConcurrentUploads uploads start immediately.
             for _ in 0..<min(maxConcurrentUploads, compressedUploads.count) { startNext() }
-            group.notify(queue: .main) { completion(true) }
+            group.notify(queue: .main) {
+                guard isCurrentSession() else { completion(false); return }
+                if failedCount > 0 { fpShowUploadFailedAlert(count: failedCount, fileNames: failedFileNames) }
+                completion(failedCount == 0)
+            }
         }
     }
 
     private static func compressMediasSequentially(
         pendingUploads: [(indexPath: IndexPath, mediaIndex: Int, media: SSMedia)],
-        completion: @escaping ([(indexPath: IndexPath, mediaIndex: Int, media: SSMedia)]) -> Void
+        isCurrentSession: @escaping () -> Bool,
+        completion: @escaping ([(indexPath: IndexPath, mediaIndex: Int, media: SSMedia, original: SSMedia)], [String]) -> Void
     ) {
-        guard !pendingUploads.isEmpty else { completion([]); return }
+        guard !pendingUploads.isEmpty else { completion([], []); return }
 
         // Single pre-allocated array — append is O(1) amortised vs O(N) per step with `result + [item]`.
-        var result: [(indexPath: IndexPath, mediaIndex: Int, media: SSMedia)] = []
+        var result: [(indexPath: IndexPath, mediaIndex: Int, media: SSMedia, original: SSMedia)] = []
+        var failedFileNames: [String] = []
         result.reserveCapacity(pendingUploads.count)
 
         // compressNext and all result mutations run on main queue (compressMediaFile completion is main).
         func compressNext(index: Int) {
-            guard index < pendingUploads.count else { completion(result); return }
+            guard isCurrentSession(), index < pendingUploads.count else { completion(result, failedFileNames); return }
             let item = pendingUploads[index]
-            SSMediaManager.shared.compressMediaFile(media: item.media) { compressedMedia in
-                result.append((indexPath: item.indexPath, mediaIndex: item.mediaIndex, media: compressedMedia))
+            prepareMediaForUpload(item.media, context: "FPFormsServiceManager.compressMediasSequentially") { preparedMedia in
+                if let preparedMedia {
+                    result.append((indexPath: item.indexPath, mediaIndex: item.mediaIndex, media: preparedMedia, original: item.media))
+                } else {
+                    failedFileNames.append(uploadDisplayName(for: item.media))
+                }
                 compressNext(index: index + 1)
             }
         }
@@ -431,7 +617,7 @@ class FPFormsServiceManager: NSObject {
     }
     
     class func routeToOfflinePartialSaveCustomFormSection(ticketId: NSNumber, section: FPSectionDetails, form: FPForms, completion: @escaping GetFormWithError) {
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .utility).async {
             form.isSyncedToServer = false
             section.isSyncedToServer = false
             self.markFormUnsync(form: form, ticketId: ticketId, moduleId: FPFormMduleId) { _ in
@@ -488,7 +674,7 @@ class FPFormsServiceManager: NSObject {
        params["ticketId"] = ticketId
        params["sectionDetails"] = section.getJSON()
        
-       if let data = assetLinkDetail, !data.isEmpty{
+       if let data = assetLinkDetail, !data.isEmpty, !ZenForms.assetInspectionEnabled || form.formType == .individualAsset {
            params["assetLinkingDetails"] = data
        }
        if let deletedSections = FPFormDataHolder.shared.customForm?.deletedSections, !deletedSections.isEmpty{
@@ -502,18 +688,22 @@ class FPFormsServiceManager: NSObject {
             fpformQueue.async {
                 guard _error == nil else {
                     FPUtility.hideHUD()
-                    DispatchQueue.main.async {
-                        completion(nil, _error)
-                    }
+                    self.saveSectionLocallyAfterFailedPush(ticketId: ticketId, section: section, form: form,
+                                                           justScannedSection: justScannedSection,
+                                                           error: _error, completion: completion)
                     return
                 }
-               
+
                 guard let result = json?["result"] as? [String: Any] else {
-                    let tempError = FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("lbl_Something_went_wrong"))
+                    let tempError = FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("msg_form_sync_failed_saved_locally"))
+                    self.saveSectionLocallyAfterFailedPush(ticketId: ticketId, section: section, form: form,
+                                                           justScannedSection: justScannedSection,
+                                                           error: tempError, completion: completion)
                     return
                 }
                 var updatedSection = section
                 let formOnline = FPForms.init(dict: result, isForLocal: true)
+                if !formOnline.hasFormTypeMetadata { formOnline.copyInspectionContext(from: form) }
                 
                 if let localSection = FPFormDataHolder.shared.getSection(at: sectionIndex){
                     if let serverSection = formOnline.sections?.first(where: { $0.sortPosition == localSection.sortPosition }) as? FPSectionDetails{
@@ -625,6 +815,47 @@ class FPFormsServiceManager: NSObject {
             }
         }
     }
+    
+    /// Online push failed: keep the user's edit locally and flag form + section as unsynced,
+    /// so a later /fp/form/bulk pull cannot overwrite it.
+    private class func saveSectionLocallyAfterFailedPush(ticketId: NSNumber,
+                                                         section: FPSectionDetails,
+                                                         form: FPForms,
+                                                         justScannedSection: Bool,
+                                                         error: Error?,
+                                                         completion: @escaping GetFormWithError) {
+        form.isSyncedToServer = false
+        section.isSyncedToServer = false
+        markFormUnsync(form: form, ticketId: ticketId, moduleId: FPFormMduleId) { _ in
+            if !justScannedSection {
+                for linkdata in AssetFormLinkingDatabaseManager().fetchAssetLinkigDataFor(customForm: form) {
+                    linkdata.isNotConfirmed = false
+                    AssetFormLinkingDatabaseManager().upsert(item: linkdata) { _ in }
+                }
+            }
+            section.moduleEntityLocalId = form.sqliteId
+            upsertDataForPartialSave(ticketId: ticketId, moduleId: FPFormMduleId, section: section) { _, localSaveError in
+                if let localSaveError {
+                    let loggerModal = FPLoggerModal()
+                    loggerModal.serviceName = FPLogServiceName.database.rawValue
+                    loggerModal.loggerName = FPLoggerNames.customForms
+                    loggerModal.message = "Failed to save section locally after online push failed"
+                    loggerModal.attributes = [
+                        "pushError": error?.localizedDescription ?? "",
+                        "formSqliteId": form.sqliteId?.stringValue ?? "",
+                        "formObjectId": form.objectId ?? "",
+                        "sectionSqliteId": section.sqliteId?.stringValue ?? "",
+                        "sectionObjectId": section.objectId ?? ""
+                    ]
+                    loggerModal.error = localSaveError
+                    FPDatadogWrapper.shared.sendErrorLog(loggerModal)
+                    DispatchQueue.main.async { completion(nil, localSaveError) }
+                    return
+                }
+                DispatchQueue.main.async { completion(nil, error) }
+            }
+        }
+    }
 
 
     static func uploadTableAttachments(
@@ -664,7 +895,7 @@ class FPFormsServiceManager: NSObject {
         var pendingItems: [(tableMedia: TableMedia, mediaIndex: Int, media: SSMedia)] = []
         for tableMedia in tableMediaArray {
             for (idx, media) in tableMedia.mediaAdded.enumerated() {
-                guard media.filePath != nil else { continue }
+                guard fpIsPendingUpload(media) else { continue }
                 pendingItems.append((tableMedia: tableMedia, mediaIndex: idx, media: media))
             }
         }
@@ -672,78 +903,96 @@ class FPFormsServiceManager: NSObject {
             DispatchQueue.main.async { completion(true) }
             return
         }
-        compressTableItemsSequentially(pendingItems: pendingItems) { compressedItems in
-            let group = DispatchGroup()
-            var nextIndex = 0
-            func startNext() {
-                guard nextIndex < compressedItems.count else { return }
-                let item = compressedItems[nextIndex]
-                nextIndex += 1
-                guard let parentIndex = item.tableMedia.parentTableIndex,
-                      let childIndex = item.tableMedia.childTableIndex else {
-                    startNext()
-                    return
-                }
-                group.enter()
-                SSMediaManager.shared.uploadCompressedFile(
-                    media: item.media,
-                    baseS3URL: s3EnvironmentString,
-                    indexPath: parentIndex,
-                    index: childIndex.section - 1
-                ) { json, _, _, error, _, _ in
-                    DispatchQueue.main.async {
-                        if error == nil, let s3URL = json?["s3URL"] as? String {
-                            FPFormDataHolder.shared.cacheLocalFile(at: item.media.filePath)
-                            var tempMedia = item.media
-                            tempMedia.filePath = nil
-                            tempMedia.serverUrl = s3URL
-                            // Always read the current TableMedia from the data holder rather than
-                            // the snapshot captured at flatten time. All completions run serially
-                            // on main, so this fetch reflects every prior upload's serverUrl update.
-                            let currentTableMedia = FPFormDataHolder.shared.tableMedia.first(where: {
-                                $0.parentTableIndex == item.tableMedia.parentTableIndex &&
-                                $0.childTableIndex == item.tableMedia.childTableIndex &&
-                                $0.columnIndex == item.tableMedia.columnIndex
-                            }) ?? item.tableMedia
-                            var tempTableMedia = currentTableMedia
-                            tempTableMedia.mediaAdded[item.mediaIndex] = tempMedia
-                            FPFormDataHolder.shared.updateTableFieldValue(media: tempTableMedia, isPostUpload: true)
-                            if let filePath = item.media.filePath {
-                                ZenForms.shared.failedFilesTrackingDelegate?.removeFromTracking(filePath: filePath)
-                            }
-                        } else {
-                            if let filePath = item.media.filePath {
-                                ZenForms.shared.failedFilesTrackingDelegate?.trackFailedUpload(filePath: filePath)
-                            }
-                        }
+        let isCurrentSession = uploadSessionCheck()
+        DispatchQueue.main.async {
+            compressTableItemsSequentially(pendingItems: pendingItems, isCurrentSession: isCurrentSession) { compressedItems, compressionFailedFileNames in
+                let group = DispatchGroup()
+                var nextIndex = 0
+                var failedCount = pendingItems.count - compressedItems.count
+                var failedFileNames = compressionFailedFileNames
+                func startNext() {
+                    guard isCurrentSession(), nextIndex < compressedItems.count else { return }
+                    let item = compressedItems[nextIndex]
+                    nextIndex += 1
+                    guard let parentIndex = item.tableMedia.parentTableIndex,
+                          let childIndex = item.tableMedia.childTableIndex else {
+                        failedCount += 1
+                        failedFileNames.append(uploadDisplayName(for: item.media))
                         startNext()
-                        group.leave()
+                        return
+                    }
+                    group.enter()
+                    postUploadStatusNotification(name: .fpAttachmentUploadDidStart, media: item.media)
+                    SSMediaManager.shared.uploadCompressedFile(
+                        media: item.media,
+                        baseS3URL: s3EnvironmentString,
+                        indexPath: parentIndex,
+                        index: childIndex.section - 1
+                    ) { json, _, _, error, _, _ in
+                        DispatchQueue.main.async {
+                            defer {
+                                startNext()
+                                group.leave()
+                            }
+                            guard isCurrentSession() else { return }
+                            if error == nil, let s3URL = json?["s3URL"] as? String, !s3URL.isEmpty,
+                               let currentTableMedia = FPFormDataHolder.shared.tableMedia.first(where: {
+                                   $0.parentTableIndex == parentIndex &&
+                                   $0.childTableIndex == childIndex &&
+                                   $0.columnIndex == item.tableMedia.columnIndex &&
+                                   $0.formSessionId == item.tableMedia.formSessionId
+                               }),
+                               let original = item.tableMedia.mediaAdded[safe: item.mediaIndex],
+                               currentTableMedia.mediaAdded[safe: item.mediaIndex] == original {
+                                FPFormDataHolder.shared.cacheUploadedFile(item.media, serverURL: s3URL)
+                                var tempMedia = item.media
+                                tempMedia.filePath = nil
+                                tempMedia.serverUrl = s3URL
+                                var tempTableMedia = currentTableMedia
+                                tempTableMedia.mediaAdded[item.mediaIndex] = tempMedia
+                                FPFormDataHolder.shared.updateTableFieldValue(media: tempTableMedia, isPostUpload: true)
+                            } else {
+                                failedCount += 1
+                                failedFileNames.append(uploadDisplayName(for: item.media))
+                            }
+                            postUploadStatusNotification(name: .fpAttachmentUploadDidFinish, media: item.media)
+                        }
                     }
                 }
+                for _ in 0..<min(maxConcurrentUploads, compressedItems.count) { startNext() }
+                group.notify(queue: .main) {
+                    guard isCurrentSession() else { completion(false); return }
+                    if failedCount > 0 { fpShowUploadFailedAlert(count: failedCount, fileNames: failedFileNames) }
+                    completion(failedCount == 0)
+                }
             }
-            for _ in 0..<min(maxConcurrentUploads, compressedItems.count) { startNext() }
-            group.notify(queue: .main) { completion(true) }
         }
     }
 
     private static func compressTableItemsSequentially(
         pendingItems: [(tableMedia: TableMedia, mediaIndex: Int, media: SSMedia)],
-        completion: @escaping ([(tableMedia: TableMedia, mediaIndex: Int, media: SSMedia)]) -> Void
+        isCurrentSession: @escaping () -> Bool,
+        completion: @escaping ([(tableMedia: TableMedia, mediaIndex: Int, media: SSMedia)], [String]) -> Void
     ) {
-        guard !pendingItems.isEmpty else { completion([]); return }
+        guard !pendingItems.isEmpty else { completion([], []); return }
         var result: [(tableMedia: TableMedia, mediaIndex: Int, media: SSMedia)] = []
+        var failedFileNames: [String] = []
         result.reserveCapacity(pendingItems.count)
         func compressNext(index: Int) {
-            guard index < pendingItems.count else { completion(result); return }
+            guard isCurrentSession(), index < pendingItems.count else { completion(result, failedFileNames); return }
             let item = pendingItems[index]
-            SSMediaManager.shared.compressMediaFile(media: item.media) { compressedMedia in
-                result.append((tableMedia: item.tableMedia, mediaIndex: item.mediaIndex, media: compressedMedia))
+            prepareMediaForUpload(item.media, context: "FPFormsServiceManager.compressTableItemsSequentially") { preparedMedia in
+                if let preparedMedia {
+                    result.append((tableMedia: item.tableMedia, mediaIndex: item.mediaIndex, media: preparedMedia))
+                } else {
+                    failedFileNames.append(uploadDisplayName(for: item.media))
+                }
                 compressNext(index: index + 1)
             }
         }
         compressNext(index: 0)
     }
-    
+
     class func routeToSaveCustomForm(ticketId: NSNumber, isNew: Bool, form: FPForms, setSynced: Bool, assetLinkDetail:[String:Any]? = nil, completion: @escaping GetFormWithError) {
         if isNew || form.objectId == nil{
             let tempForm = form
@@ -753,18 +1002,39 @@ class FPFormsServiceManager: NSObject {
                 tempForm.localClientId = FPUtility.nanoID()
             }
             self.addCustomForm(ticketId: ticketId, form: tempForm, setSynced: setSynced, assetLinkDetail: assetLinkDetail) { result, error in
-                completion(result, error)
+                self.refreshSavedFormMetadata(result, ticketId: ticketId, error: error, completion: completion)
             }
         } else {
             self.updateCustomForm(ticketId: ticketId, form: form, setSynced: setSynced, assetLinkDetail: assetLinkDetail) { result, error in
-                completion(result, error)
+                self.refreshSavedFormMetadata(result, ticketId: ticketId, error: error, completion: completion)
             }
         }
     }
     
+    private class func refreshSavedFormMetadata(_ form: FPForms?, ticketId: NSNumber, error: Error?, completion: @escaping GetFormWithError) {
+        guard error == nil, ZenForms.assetInspectionEnabled, FPUtility.isConnectedToNetwork(),
+              let form, form.isSyncedToServer == true, let id = form.objectId else {
+            completion(form, error); return
+        }
+        var params: [String: Any] = ["id": id, "ticketId": ticketId]
+        if form.assetTypeId != nil { params["includeAssetFormRows"] = true }
+        router.request(.getFPFormDetails(params)) { json, _, _, readError in
+            guard readError == nil, let result = json?["result"] as? [String: Any] else {
+                completion(form, nil); return
+            }
+            let latest = FPForms(dict: result, isForLocal: true)
+            guard latest.objectId == id else { completion(form, nil); return }
+            latest.sqliteId = form.sqliteId
+            latest.localClientId = form.localClientId
+            latest.isSyncedToServer = true
+            if !latest.hasFormTypeMetadata { latest.copyInspectionContext(from: form) }
+            FPFormsDatabaseManager().upsert(form: latest, ticketId: ticketId) { _ in completion(latest, nil) }
+        }
+    }
+
     class func updateCustomForm(ticketId: NSNumber, form: FPForms, setSynced: Bool, assetLinkDetail:[String:Any]? = nil, completion: @escaping GetFormWithError){
         guard FPUtility.isConnectedToNetwork() else {
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .utility).async {
                 form.isSyncedToServer = false
                 self.upsertLocalData(ticketId: ticketId, moduleId: FPFormMduleId, form: form) { form, error in
                     completion(form, error)
@@ -773,7 +1043,7 @@ class FPFormsServiceManager: NSObject {
             return
         }
         var dictJson = form.getJSONForUpdate()
-        if let data = assetLinkDetail, !data.isEmpty{
+        if let data = assetLinkDetail, !data.isEmpty, !ZenForms.assetInspectionEnabled || form.formType == .individualAsset {
             dictJson["assetLinkingDetails"] = data
         }
         if let deletedSections = FPFormDataHolder.shared.customForm?.deletedSections, !deletedSections.isEmpty{
@@ -784,14 +1054,24 @@ class FPFormsServiceManager: NSObject {
             }
         }
         router.request(.updateCustomForm(dictJson)) { (json, _data, response, _error ) in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .utility).async {
                 if _error == nil {
                     guard let result = json?["result"] as? [String: Any] else {
-                        completion(nil, FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("lbl_Something_went_wrong")))
+                        let tempError = FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("msg_form_sync_failed_saved_locally"))
+                        form.isSyncedToServer = false
+                        self.upsertLocalData(ticketId: ticketId, moduleId: FPFormMduleId, form: form) { _, _ in
+                            completion(nil, tempError)
+                        }
                         return
                     }
                     let formOnline = FPForms.init(dict: result,isForLocal: true)
+                    if !formOnline.hasFormTypeMetadata { formOnline.copyInspectionContext(from: form) }
                     formOnline.isSyncedToServer = true
+                    if ZenForms.assetInspectionEnabled, let skipped = result["groupingSkipped"] as? [String: Any], let message = skipped["message"] as? String {
+                        DispatchQueue.main.async {
+                            _ = FPUtility.showAlertController(title: FPLocalizationHelper.localize("Form saved"), message: message, completion: nil)
+                        }
+                    }
                     formOnline.sqliteId = form.sqliteId
                     let results = AssetFormLinkingDatabaseManager().fetchAssetLinkigDataFor(customForm: formOnline)
                     let group = DispatchGroup()
@@ -820,7 +1100,10 @@ class FPFormsServiceManager: NSObject {
                     }
                 } else {
                     FPUtility.hideHUD()
-                    completion(nil, _error)
+                    form.isSyncedToServer = false
+                    self.upsertLocalData(ticketId: ticketId, moduleId: FPFormMduleId, form: form) { _, _ in
+                        completion(nil, _error)
+                    }
                 }
             }
         }
@@ -829,7 +1112,7 @@ class FPFormsServiceManager: NSObject {
     class func renameCustomForm(form: FPForms, completion: @escaping GetFormWithError) {
         // If no server ID or offline, just update locally
         guard FPUtility.isConnectedToNetwork(), let objectId = Int(form.objectId ?? "") else {
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .utility).async {
                 form.isSyncedToServer = false
                 FPFormsDatabaseManager().updateFormName(form: form) { success in
                     completion(success ? form : nil, success ? nil : FPErrorHandler.getError(code: 500, message: FPLocalizationHelper.localize("lbl_Something_went_wrong")))
@@ -843,7 +1126,7 @@ class FPFormsServiceManager: NSObject {
         dictJson["displayName"] = form.displayName
         dictJson["templateId"] = form.templateId ?? ""
         router.request(.updateCustomForm(dictJson)) { (json, _, _, _error) in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .utility).async {
                 guard _error == nil, let result = json?["result"] as? [String: Any] else {
                     completion(nil, _error ?? FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("lbl_Something_went_wrong")))
                     return
@@ -859,22 +1142,12 @@ class FPFormsServiceManager: NSObject {
     }
 
     class func addCustomForm(ticketId: NSNumber, form: FPForms, setSynced: Bool, assetLinkDetail:[String:Any]? = nil, completion: @escaping GetFormWithError) {
-        guard FPUtility.isConnectedToNetwork() else {
-            DispatchQueue.global(qos: .userInitiated).async {
+        guard FPUtility.isConnectedToNetwork(), (form.assetId?.int64Value ?? 0) >= 0 else {
+            DispatchQueue.global(qos: .utility).async {
                 form.isSyncedToServer = false
                 form.isActive = true
                 self.upsertLocalData(ticketId: ticketId, moduleId: FPFormMduleId, form: form) { form, error in
-                    let group = DispatchGroup()
-                    for linking in FPFormDataHolder.shared.arrLinkingDB{
-                        let updated = linking
-                        updated.customFormLocalId = form?.sqliteId
-                        updated.isNotConfirmed = false
-                        group.enter()
-                        AssetFormLinkingDatabaseManager().upsert(item: updated) { _ in
-                            group.leave()
-                        }
-                    }
-                    FPFormDataHolder.shared.arrLinkingDB = []
+                    savePendingAssetLinkingsLocally(form: form)
                     completion(form, error)
                 }
             }
@@ -883,19 +1156,32 @@ class FPFormsServiceManager: NSObject {
         let dictJson = form.getJSONForSync()
         var params = [String: Any]()
         params["ticketId"] = ticketId
+        if !ZenForms.assetInspectionEnabled || form.formType == .individualAsset {
+            if let assetId = form.assetId, assetId.int64Value > 0 { params["assetId"] = assetId }
+            if let scheduleId = form.scheduleId, scheduleId.int64Value > 0 { params["scheduleId"] = scheduleId }
+        } else if form.formType == .assetType {
+            params["assetTypeId"] = form.assetTypeId
+        }
         params["fpForm"] = dictJson
-        if let data = assetLinkDetail, !data.isEmpty{
+        if let data = assetLinkDetail, !data.isEmpty, !ZenForms.assetInspectionEnabled || form.formType == .individualAsset {
             params["assetLinkingDetails"] = data
         }
         router.request(.addCustomForm(params)) { (json, _data, response, _error ) in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .utility).async {
                 if _error == nil {
                     guard let result = json?["result"] as? [String: Any] else {
-                        completion(nil, FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("lbl_Something_went_wrong")))
+                        let tempError = FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("msg_form_sync_failed_saved_locally"))
+                        saveNewFormLocallyAfterAddFailure(ticketId: ticketId, form: form, apiError: tempError, completion: completion)
                         return
                     }
                     let formOnline = FPForms.init(dict: result,isForLocal: true)
+                    if !formOnline.hasFormTypeMetadata { formOnline.copyInspectionContext(from: form) }
                     formOnline.isSyncedToServer = true
+                    if ZenForms.assetInspectionEnabled, let skipped = result["groupingSkipped"] as? [String: Any], let message = skipped["message"] as? String {
+                        DispatchQueue.main.async {
+                            _ = FPUtility.showAlertController(title: FPLocalizationHelper.localize("Form saved"), message: message, completion: nil)
+                        }
+                    }
                     
                     // Preserve localClientId if not returned by server
                     if formOnline.localClientId == nil || formOnline.localClientId?.isEmpty == true {
@@ -955,21 +1241,109 @@ class FPFormsServiceManager: NSObject {
                     }
                 } else {
                     FPUtility.hideHUD()
-                    completion(nil, _error)
+                    if ZenForms.assetInspectionEnabled, form.formType == .assetType,
+                       ((response as? HTTPURLResponse)?.statusCode == 409 || (_error as NSError?)?.code == 409) {
+                        // One compliance form per asset type per ticket. The server rejects the duplicate, so it is not
+                        // kept on the device (a local copy would retry and hit 409 forever); the user opens the existing one.
+                        let conflict = assetTypeConflictError(from: _error, ticketId: ticketId)
+                        guard (conflict as NSError).domain != assetTypeConflictDomain else {
+                            completion(nil, conflict); return
+                        }
+                        // No id in the 409: find the existing compliance form in the ticket's form list
+                        // by asset type (ZD-6175). If it can't be found, the server's message is shown.
+                        self.router.request(.getCustomFormsForTicket(["ticketId": ticketId])) { payload, _, _, _ in
+                            let rows = payload?["result"] as? [[String: Any]] ?? []
+                            let existing = rows.map { FPForms(dict: $0, isForLocal: false) }.first {
+                                $0.formType == .assetType && $0.assetTypeId == form.assetTypeId && $0.isDeleted != true
+                            }
+                            guard let id = existing?.objectId, !id.isEmpty else { completion(nil, conflict); return }
+                            completion(nil, NSError(domain: assetTypeConflictDomain, code: 409, userInfo: [
+                                NSLocalizedDescriptionKey: FPLocalizationHelper.localize("msg_compliance_form_exists"),
+                                "existingAssetTypeFormId": id,
+                                "ticketId": ticketId
+                            ]))
+                        }
+                    } else {
+                        saveNewFormLocallyAfterAddFailure(ticketId: ticketId, form: form, apiError: _error, completion: completion)
+                    }
                 }
             }
         }
     }
     
+    /// Builds the 409 error for a second compliance form on a ticket. The existing form's id comes from
+    /// `error.extras.existingFpFormId`, else from the `(form <id>)` text in the message. Without an id the
+    /// server's message is shown as it is.
+    class func assetTypeConflictError(from error: Error?, ticketId: NSNumber) -> Error {
+        let nsError = error as NSError?
+        let message = nsError?.localizedDescription ?? FPLocalizationHelper.localize("lbl_Something_went_wrong")
+        guard let id = existingFormId(json: nsError?.userInfo[FPErrorHandler.responseJSONKey] as? [String: Any], message: message) else {
+            return FPErrorHandler.getError(code: 409, message: message)
+        }
+        return NSError(domain: assetTypeConflictDomain, code: 409, userInfo: [
+            NSLocalizedDescriptionKey: FPLocalizationHelper.localize("msg_compliance_form_exists"),
+            "existingAssetTypeFormId": id,
+            "ticketId": ticketId
+        ])
+    }
+
+    static let assetTypeConflictDomain = "ZenForms.AssetTypeConflict"
+
+    class func existingFormId(json: [String: Any]?, message: String) -> String? {
+        let error = (json?["exception"] as? [String: Any])?["error"] as? [String: Any] ?? json?["error"] as? [String: Any]
+        let extras = error?["extras"] as? [String: Any] ?? json?["extras"] as? [String: Any]
+        if let id = extras?["existingFpFormId"] {
+            let text = (id as? NSNumber)?.stringValue ?? "\(id)"
+            if !text.isEmpty, text != "<null>" { return text }
+        }
+        guard let regex = try? NSRegularExpression(pattern: "\\(form (\\d+)\\)"),
+              let match = regex.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
+              let range = Range(match.range(at: 1), in: message) else { return nil }
+        return String(message[range])
+    }
+
+    /// Add-form API can fail after attachments are already uploaded. Keep the new form locally
+    /// as unsynced so the user does not lose form data and the form can retry sync later.
+    private class func saveNewFormLocallyAfterAddFailure(ticketId: NSNumber,
+                                                         form: FPForms,
+                                                         apiError: Error?,
+                                                         completion: @escaping GetFormWithError) {
+        form.isSyncedToServer = false
+        form.isActive = true
+        upsertLocalData(ticketId: ticketId, moduleId: FPFormMduleId, form: form) { localForm, localError in
+            savePendingAssetLinkingsLocally(form: localForm)
+            completion(localForm, apiError ?? localError)
+        }
+    }
+    
+    private class func savePendingAssetLinkingsLocally(form: FPForms?) {
+        let group = DispatchGroup()
+        for linking in FPFormDataHolder.shared.arrLinkingDB{
+            let updated = linking
+            updated.customFormLocalId = form?.sqliteId
+            updated.isNotConfirmed = false
+            group.enter()
+            AssetFormLinkingDatabaseManager().upsert(item: updated) { _ in
+                group.leave()
+            }
+        }
+        FPFormDataHolder.shared.arrLinkingDB = []
+    }
+    
     
     @objc class func getFPFormTemplates(shouldFetchOnline:Bool, showLoader: Bool, isOnlyActive:Bool, completion:  GetFormsWithError? = nil) {
+        getFPFormTemplates(shouldFetchOnline: shouldFetchOnline, showLoader: showLoader, isOnlyActive: isOnlyActive, isBackground: false, completion: completion)
+    }
+
+    /// `isBackground`: a refresh the user did not ask for. If it fails, no alert is shown.
+    class func getFPFormTemplates(shouldFetchOnline:Bool, showLoader: Bool, isOnlyActive:Bool, isBackground: Bool, completion:  GetFormsWithError? = nil) {
         if showLoader {
             DispatchQueue.main.async {
                 FPUtility.showHUDWithLoadingMessage()
             }
         }
         if shouldFetchOnline {
-            self.fetchFPFormTemplates(showLoader: showLoader) { result, _  in
+            self.fetchFPFormTemplates(showLoader: showLoader, isBackground: isBackground) { result, _  in
                 FPUtility.hideHUD()
                 completion?(result, nil)
             }
@@ -983,6 +1357,18 @@ class FPFormsServiceManager: NSObject {
     }
     
     @objc class func fetchFPFormTemplates(showLoader: Bool, completion:  GetFormsWithError? = nil) {
+        fetchFPFormTemplates(showLoader: showLoader, isBackground: false, completion: completion)
+    }
+
+    class func fetchFPFormTemplates(showLoader: Bool, isBackground: Bool, completion:  GetFormsWithError? = nil) {
+        if ZenForms.assetInspectionEnabled {
+            getFPFormTemplatesOnline(showLoader: showLoader, forceFullRefresh: true, isBackground: isBackground) { _, error in
+                FPFormsDatabaseManager().fetchFPFormTemplatesFromLocal() { forms in
+                    completion?(forms ?? [], error)
+                }
+            }
+            return
+        }
         if showLoader {
             DispatchQueue.main.async {
                 FPUtility.showHUDWithLoadingMessage()
@@ -1019,17 +1405,27 @@ class FPFormsServiceManager: NSObject {
                     }
                     completion?(formTemplatesArray, nil)
                     
-                    FPFormsDatabaseManager().deleteAllFPFormsFromLocal(ticketId: 0, moduleId: FPFormTemplateModuleId) { success in
-                        FPFormsDatabaseManager().insertAllFPForms(forms: localFormTemplatesArray, ticketId: 0, moduleId: FPFormTemplateModuleId) {
-                            self.updateDifferentialMetaAndFetch(isFetching: false, shouldChangeUpdatedAt: true, shouldFetch: false, completion: { _, _ in
-                            })
+                    serialQueueFormTemplatesSave.async {
+                        FPFormsDatabaseManager().deleteAllFPFormsFromLocal(ticketId: 0, moduleId: FPFormTemplateModuleId) { success in
+                            FPFormsDatabaseManager().insertAllFPForms(forms: localFormTemplatesArray, ticketId: 0, moduleId: FPFormTemplateModuleId) {
+                                FPBulkSaveLogScope.flush()
+                                self.updateDifferentialMetaAndFetch(isFetching: false, shouldChangeUpdatedAt: true, shouldFetch: false, completion: { _, _ in
+                                })
+                            }
                         }
                     }
                 } else {
                     if showLoader {
                         FPUtility.hideHUD()
                     }
-                    FPUtility.printErrorAndShowAlert(error: _error)
+                    if !isBackground {
+                        FPUtility.printErrorAndShowAlert(error: _error)
+                    }
+                    // Always answer the caller (before, it was never called on failure and a sync waiting on it never
+                    // finished), with the templates already on the device so a list is not emptied by a failed refresh.
+                    FPFormsDatabaseManager().fetchFPFormTemplatesFromLocal() { forms in
+                        completion?(forms ?? [], _error)
+                    }
                 }
             }
         }
@@ -1070,7 +1466,7 @@ class FPFormsServiceManager: NSObject {
         }
     }
     
-    class func getFPFormDetails(formId: String,ticketId:NSNumber, showLoader: Bool, isUpdateToLocal: Bool = false, completion: @escaping  (_ form: FPForms) -> Void) {
+    class func getFPFormDetails(formId: String,ticketId:NSNumber, showLoader: Bool, isUpdateToLocal: Bool = false, includeAssetFormRows: Bool = false, completion: @escaping  (_ form: FPForms) -> Void) {
         guard FPUtility.isConnectedToNetwork() else {
             completion(FPForms())
             return
@@ -1080,7 +1476,9 @@ class FPFormsServiceManager: NSObject {
                 FPUtility.showHUDWithLoadingMessage()
             }
         }
-        let params = ["id": formId,"ticketId":ticketId] as [String : Any]
+        var params = ["id": formId,"ticketId":ticketId] as [String : Any]
+        // Only compliance forms (they have an assetTypeId) get their asset form table rows filled live.
+        if ZenForms.assetInspectionEnabled, includeAssetFormRows { params["includeAssetFormRows"] = true }
         router.request(.getFPFormDetails(params)) { json, _, _, error in
             if showLoader {
                 FPUtility.hideHUD()
@@ -1101,6 +1499,7 @@ class FPFormsServiceManager: NSObject {
                 }
                
             } else {
+                completion(FPForms())
                 FPUtility.printErrorAndShowAlert(error: error)
             }
         }
@@ -1110,8 +1509,11 @@ class FPFormsServiceManager: NSObject {
         var fpformArray = [FPForms]()
         var deletedArray = [FPForms]()
         for (key, values) in result {
-            for item in values as! [[String: Any]] {
-                let item = FPForms(dict: item, isForLocal: isForLocal)
+            guard ["added", "updated", "deleted"].contains(key.lowercased()),
+                  let rows = values as? [Any] else { continue }
+            for value in rows {
+                guard let dictionary = value as? [String: Any] else { continue }
+                let item = FPForms(dict: dictionary, isForLocal: isForLocal)
                 if isForTemplate {
                     item.isTemplate = true
                 }
@@ -1227,7 +1629,8 @@ class FPFormsServiceManager: NSObject {
             if _error == nil {
                 guard let result = json?["result"] as? [String: Any] else {
                     let tempError = FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("lbl_Something_went_wrong"))
-                    FPUtility.printErrorAndShowAlert(error: tempError)
+                    // Polled every 20 s by the form list; a reply without a result is not shown to the user.
+                    _ = tempError
                     completion(nil, _error)
                     return
                 }
@@ -1238,7 +1641,7 @@ class FPFormsServiceManager: NSObject {
         }
     }
     
-    @objc class func getFPFormTemplatesOnline(showLoader: Bool, completion: @escaping GetFormsWithError) {
+    @objc class func getFPFormTemplatesOnline(showLoader: Bool, forceFullRefresh: Bool = false, isBackground: Bool = false, completion: @escaping GetFormsWithError) {
         if showLoader {
             DispatchQueue.main.async {
                 FPUtility.showHUDWithLoadingMessage()
@@ -1254,7 +1657,10 @@ class FPFormsServiceManager: NSObject {
             return
         }
         let param = self.getParamFor(item: commonFPFormTemplates)
-        let paramApi:[String: Any] = ["objectsToFetch": param["objectsToFetch"] ?? [String](), "options": param["options"] ?? [String:Any]()]
+        let refreshKey = "ZenForms.complianceTemplateTypesV2.\(FPFormsApiName.getCommonTemplates([:]).baseURL.absoluteString).\(strCompanyId)"
+        let refreshTypes = ZenForms.assetInspectionEnabled && (forceFullRefresh || !UserDefaults.standard.bool(forKey: refreshKey))
+        let options = refreshTypes ? [String: Any]() : (param["options"] as? [String: Any] ?? [:])
+        let paramApi:[String: Any] = ["objectsToFetch": param["objectsToFetch"] ?? [String](), "options": options]
         router.request(.getCommonTemplates(paramApi)) { (json, data, response, error) in
             DispatchQueue.global(qos: .utility).async {
                 if showLoader {
@@ -1264,29 +1670,34 @@ class FPFormsServiceManager: NSObject {
                     guard let result = json?["result"] as? [String: Any] else {
                         self.updateDifferentialMeta(isFetching: false, shouldChangeUpdatedAt: false) {
                             let tempError = FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("lbl_Something_went_wrong"))
-                            FPUtility.printErrorAndShowAlert(error: tempError)
-                            completion([], error)
+                            if !isBackground { FPUtility.printErrorAndShowAlert(error: tempError) }
+                            completion([], tempError)
                         }
                         return
                     }
                     
-                    let group = DispatchGroup()
-                    
-                    if let fpForms = result[commonFPFormTemplates] {
-                        group.enter()
-                        var preUpdatedAt = ""
-                        if let options = param["optionsRaw"] as? [String:Any], let updatedAt = options[commonFPFormTemplates] as? String {
-                            preUpdatedAt = updatedAt
+                    guard let fpForms = result[commonFPFormTemplates] else {
+                        self.updateDifferentialMeta(isFetching: false, shouldChangeUpdatedAt: false) {
+                            let error = FPErrorHandler.getError(code: 401, message: FPLocalizationHelper.localize("lbl_Something_went_wrong"))
+                            if !isBackground { FPUtility.printErrorAndShowAlert(error: error) }
+                            completion([], error)
                         }
-                        FPFormsServiceManager.upsertFPFormTemplatesLocallyAndFetchToDisplay(json: ["result": fpForms], updatedAt: preUpdatedAt) { forms, _error in
-                            group.leave()
-                            completion(forms, _error)
+                        return
+                    }
+                    var preUpdatedAt = ""
+                    if !refreshTypes, let options = param["optionsRaw"] as? [String:Any], let updatedAt = options[commonFPFormTemplates] as? String {
+                        preUpdatedAt = updatedAt
+                    }
+                    FPFormsServiceManager.upsertFPFormTemplatesLocallyAndFetchToDisplay(json: ["result": fpForms], updatedAt: preUpdatedAt) { forms, _error in
+                        if refreshTypes, _error == nil {
+                            UserDefaults.standard.set(true, forKey: refreshKey)
                         }
+                        completion(forms, _error)
                     }
                     
                 } else {
                     self.updateDifferentialMeta(isFetching: false, shouldChangeUpdatedAt: false) {
-                        FPUtility.printErrorAndShowAlert(error: error)
+                        if !isBackground { FPUtility.printErrorAndShowAlert(error: error) }
                         completion([], error)
                     }
                 }
@@ -1371,6 +1782,7 @@ class FPFormsServiceManager: NSObject {
                 return
             }
             (formTemplatesArray, deletedArray) = self.getFPFormUpsertDeleteArray(result: result, isForTemplate: true, isForLocal: false)
+            (localFormTemplatesArray, _) = self.getFPFormUpsertDeleteArray(result: result, isForTemplate: true, isForLocal: true)
         } else {
             guard let results = json?["result"] as? [[String: Any]] else {
                 self.updateDifferentialMeta(isFetching: false, shouldChangeUpdatedAt: false) {
@@ -1515,8 +1927,9 @@ extension FPFormsServiceManager {
     }
 
     class func upsertInspectionFormsFor(ticketId: NSNumber, forms: [FPForms], completion:@escaping (_ forms: [FPForms]?) -> ()) {
-        serialQueueUpsertFPForms.async {
+        serialQueueBulkInspectionFormsSave.async {
             FPFormsDatabaseManager().insertORUpdate(forms: forms, ticketId: ticketId) { forms in
+                FPBulkSaveLogScope.flush()
                 DispatchQueue.main.async {
                     completion(forms)
                 }
@@ -1560,3 +1973,6 @@ extension FPFormsServiceManager {
         }
     }
 }
+
+
+
