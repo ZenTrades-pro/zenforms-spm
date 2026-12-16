@@ -509,7 +509,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         super.viewDidAppear(animated)
         if isInitialReload{
             isInitialReload.toggle()
-            self.formTableView.reloadData()
+            reloadFormTableSafely()
         }
         // A small delay so btnSectionAutofill's hidden/visible state (set during
         // refreshSection, which the reloadData() above can still be settling) has
@@ -540,8 +540,13 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
 
         // Force table reload to release cell references and their hosted SwiftUI views
         // if the view is currently visible
-        if isViewLoaded && view.window != nil {
-            formTableView.reloadData()
+        reloadFormTableSafely()
+    }
+
+    private func reloadFormTableSafely() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
+            self.formTableView.reloadData()
         }
     }
     
@@ -1420,7 +1425,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     }
                     DispatchQueue.main.async {
                         FPUtility.hideHUD()
-                        self?.formTableView.reloadData()
+                        self?.reloadFormTableSafely()
                     }
                 }
             }
@@ -2075,7 +2080,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 guard let self = self else { return }
                 FPUtility.hideHUD()
                 self.initializeView()
-                self.formTableView.reloadData()
+                self.reloadFormTableSafely()
             }
         }
     }
@@ -3199,9 +3204,7 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
             
             // If the counts don't match, reloadData is the only safe way to recover
             if tableViewRows != dataSourceRows {
-                DispatchQueue.main.async{
-                    self.formTableView.reloadData()
-                }
+                self.reloadFormTableSafely()
                 return
             }
             
@@ -3436,11 +3439,6 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
                 }
         }
         .margins(.all, 0)
-        
-        if isInitialReload {
-            isInitialReload.toggle()
-            self.formTableView.reloadData()
-        }
         return cell ?? UITableViewCell()
     }
     
@@ -4046,7 +4044,7 @@ extension  FPFormViewController: UIDocumentPickerDelegate{
                         let filesMsg = FPLocalizationHelper.localizeWith(args: [arrNames.joined(separator: ", ")], key: "msg_detectedExecutablesfiles")
                         _  = FPUtility.showAlertController(title: FPLocalizationHelper.localize("msg_executablesfilesNotSupported"), message:filesMsg, completion:nil)
                     }
-                    self.formTableView.reloadData()
+                    self.reloadFormTableSafely()
                 }
             }
         }
