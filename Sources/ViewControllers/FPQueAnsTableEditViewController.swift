@@ -84,6 +84,10 @@ class FPQueAnsTableEditViewController: UIViewController {
     private var fp_hasFirstChangeSaved = false
     /// Pending save after a cell commits; replaces the commit save the periodic timer no longer forces.
     private var fp_commitSaveWorkItem: DispatchWorkItem?
+    /// Set once Save or Cancel ends the session: no more draft writes, so a late save can't bring back a
+    /// draft that Cancel just deleted. Covering the screen (attachment picker, settings) does not set it.
+    private var fp_autoSaveEnded = false
+    private var fp_autoSaveWasStarted = false
     private var fp_sessionInitialSnapshot: String = ""
 
     private var qaTableSearchBar: UISearchBar?
@@ -140,6 +144,11 @@ class FPQueAnsTableEditViewController: UIViewController {
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        // viewWillDisappear stops the timer and the background observers. Turn them back on when coming
+        // back from a pushed or presented screen (attachments, settings); the first appearance already has them.
+        if !fp_autoSaveEnded, fp_autoSaveWasStarted, fp_autoSaveTimer == nil {
+            fp_setupAutoSave()
+        }
         IQKeyboardManager.shared.isEnabled = true
         IQKeyboardToolbarManager.shared.isEnabled = true
         IQKeyboardToolbarManager.shared.toolbarConfiguration.previousBarButtonConfiguration = IQBarButtonItemConfiguration(image: UIImage(named: "ic_left_arrow", in: ZenFormsBundle.bundle, compatibleWith: nil) ?? UIImage())
@@ -149,6 +158,13 @@ class FPQueAnsTableEditViewController: UIViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // Save now instead of dropping the pending commit save: opening an attachment screen ends editing and
+        // schedules that save, and cancelling it here lost the text if the app was killed later.
+        if !fp_autoSaveEnded {
+            fp_commitSaveWorkItem?.cancel()
+            fp_commitSaveWorkItem = nil
+            fp_performAutoSave()
+        }
         fp_stopAutoSave()
         NotificationCenter.default.removeObserver(self)
         IQKeyboardManager.shared.isEnabled = false
@@ -185,6 +201,7 @@ class FPQueAnsTableEditViewController: UIViewController {
         view.endEditing(true)
         zenFormsDelegate?.mixpanelEvent(eventName: "QA_TABLE_SAVE_CLICKED", properties: nil)
         fp_performAutoSave()
+        fp_autoSaveEnded = true
         fp_stopAutoSave()
         DispatchQueue.main.asyncAfter(deadline: .now()+1, execute: {
             if let tableComponent = self.tableComponent,let index = self.tableIndexPath{
@@ -204,6 +221,7 @@ class FPQueAnsTableEditViewController: UIViewController {
     }
     
     @objc func cancelButtonClicked() {
+        fp_autoSaveEnded = true
         fp_stopAutoSave()
         view.endEditing(true)
         zenFormsDelegate?.mixpanelEvent(eventName: "QA_TABLE_CANCEL_CLICKED", properties: nil)
@@ -229,7 +247,12 @@ class FPQueAnsTableEditViewController: UIViewController {
                         },
                         withNegativeAction: FPLocalizationHelper.localize("Cancel"),
                         style: .default,
-                        andHandler: nil
+                        andHandler: { [weak self] _ in
+                            // Staying on the table: autosave was stopped for Cancel, so turn it back on.
+                            guard let self, self.fp_autoSaveEnded else { return }
+                            self.fp_autoSaveEnded = false
+                            if self.fp_autoSaveTimer == nil { self.fp_setupAutoSave() }
+                        }
                     )
                 } else {
                     FPFormDataHolder.shared.tableMediaCache = []
@@ -1095,6 +1118,7 @@ extension FPQueAnsTableEditViewController {
 
     func fp_setupAutoSave() {
         guard !isAnalysed && !isFromHistory else { return }
+        fp_autoSaveWasStarted = true
         fp_autoSaveTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
             // No endEditing here: it closed the keyboard mid-typing. Text still being typed is read
             // from the active cell and saved into the draft without ending editing.
@@ -1213,6 +1237,7 @@ extension FPQueAnsTableEditViewController {
     /// Debounced so editing cell after cell builds the snapshot once, not on every commit.
     private func fp_scheduleCommitSave() {
         fp_commitSaveWorkItem?.cancel()
+        guard !fp_autoSaveEnded else { return }
         let workItem = DispatchWorkItem { [weak self] in self?.fp_performAutoSave() }
         fp_commitSaveWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: workItem)
@@ -1232,7 +1257,9 @@ extension FPQueAnsTableEditViewController {
         }
         if Thread.isMainThread { forget() } else { DispatchQueue.main.async(execute: forget) }
         let key = fp_draftKey
-        DispatchQueue.global(qos: .background).async {
+        // Same serial queue as the draft writes, so a write already running finishes first and can't
+        // recreate the draft after this delete.
+        fp_draftWriteQueue.async {
             self.fp_deleteDraftFromDB(key: key)
         }
     }
