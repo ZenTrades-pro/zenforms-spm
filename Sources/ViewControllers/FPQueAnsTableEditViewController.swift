@@ -82,6 +82,8 @@ class FPQueAnsTableEditViewController: UIViewController {
     /// after a newer one, leaving an old draft on disk while `fp_lastSavedFingerprint` says the newest data is saved.
     private let fp_draftWriteQueue = DispatchQueue(label: "zenforms.table-draft-write", qos: .userInitiated)
     private var fp_hasFirstChangeSaved = false
+    /// Pending save after a cell commits; replaces the commit save the periodic timer no longer forces.
+    private var fp_commitSaveWorkItem: DispatchWorkItem?
     private var fp_sessionInitialSnapshot: String = ""
 
     private var qaTableSearchBar: UISearchBar?
@@ -1094,7 +1096,9 @@ extension FPQueAnsTableEditViewController {
     func fp_setupAutoSave() {
         guard !isAnalysed && !isFromHistory else { return }
         fp_autoSaveTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
-            self?.fp_autoSave()
+            // No endEditing here: it closed the keyboard mid-typing. Text still being typed is read
+            // from the active cell and saved into the draft without ending editing.
+            self?.fp_performAutoSave(includingInProgressEdit: true)
         }
         NotificationCenter.default.addObserver(
             self,
@@ -1112,6 +1116,8 @@ extension FPQueAnsTableEditViewController {
 
     func fp_stopAutoSave() {
         fp_autoSaveTimer?.invalidate()
+        fp_commitSaveWorkItem?.cancel()
+        fp_commitSaveWorkItem = nil
         fp_autoSaveTimer = nil
         NotificationCenter.default.removeObserver(
             self,
@@ -1132,14 +1138,18 @@ extension FPQueAnsTableEditViewController {
         fp_performAutoSave()
     }
 
-    func fp_performAutoSave() {
+    /// - Parameter includingInProgressEdit: the periodic timer passes true, so text still being typed in a
+    ///   cell is saved too (into the draft only; the cell keeps its keyboard and commits normally later).
+    func fp_performAutoSave(includingInProgressEdit: Bool = false) {
         guard !isAnalysed && !isFromHistory else { return }
         guard let tableComponent = self.tableComponent else { return }
 
         // Nothing edited since the last draft was written: the draft on disk already holds this exact data, so skip
         // building the whole table as JSON (timer, background and memory-warning triggers all end up here).
         let fingerprint = tableComponent.contentFingerprint()
-        if fingerprint == fp_lastSavedFingerprint,
+        let pendingEdit = includingInProgressEdit ? fp_pendingCellEdit() : nil
+        if pendingEdit == nil,
+           fingerprint == fp_lastSavedFingerprint,
            fp_draftKey == fp_lastSavedKey,
            let savedAt = fp_lastSavedAt,
            Date().timeIntervalSince(savedAt) < fp_unchangedResaveInterval {
@@ -1147,24 +1157,73 @@ extension FPQueAnsTableEditViewController {
         }
 
         let key            = fp_draftKey
-        let valuesSnapshot = tableComponent.getValuesObject()
+        var valuesSnapshot = tableComponent.getValuesObject()
+        var savedFingerprint = fingerprint
+        if let pendingEdit, valuesSnapshot.indices.contains(pendingEdit.row) {
+            // Put the typed text into the copy being saved, not into the table (that would reload the
+            // cell and close the keyboard). The stored fingerprint includes it, so once the cell commits,
+            // even back to its old value, the next save is not skipped as "unchanged".
+            valuesSnapshot[pendingEdit.row][pendingEdit.key] = pendingEdit.value
+            var hasher = Hasher()
+            hasher.combine(fingerprint)
+            hasher.combine(pendingEdit.row)
+            hasher.combine(pendingEdit.key)
+            hasher.combine(pendingEdit.value)
+            savedFingerprint = hasher.finalize()
+        }
 
         fp_draftWriteQueue.async {
             let jsonValue = valuesSnapshot.getJson()
-            self.fp_saveDraftToDB(key: key, value: jsonValue, fingerprint: fingerprint)
+            self.fp_saveDraftToDB(key: key, value: jsonValue, fingerprint: savedFingerprint)
             debugPrint("FPTableEdit: auto-saved draft key=\(key) rows=\(valuesSnapshot.count)")
         }
     }
 
+    /// The cell being typed in right now, as (row in `tableComponent.rows`, column key, value), or nil.
+    /// Maps the visible row the same way `updateData` does, including sort/filter and text search.
+    private func fp_pendingCellEdit() -> (row: Int, key: String, value: String)? {
+        guard let collectionView else { return nil }
+        for case let cell as TableContentCollectionViewCell in collectionView.visibleCells {
+            guard let edit = cell.fp_inProgressEdit() else { continue }
+            guard let displayRow = qa_visibleSectionToDisplayRowIndex(edit.indexPath.section) else { return nil }
+            let fullRow: Int?
+            if isSortFilterApplied, let sorted = sortFilteredTableComponent {
+                guard let sortedRow = sorted.rows?[safe: displayRow] else { return nil }
+                fullRow = tableComponent?.rows?.firstIndex(where: { $0.sortUuid == sortedRow.sortUuid })
+            } else {
+                fullRow = displayRow
+            }
+            guard let fullRow else { return nil }
+            return (fullRow, edit.key, edit.value)
+        }
+        return nil
+    }
+
     private func fp_triggerFirstSaveIfNeeded() {
-        guard !fp_hasFirstChangeSaved else { return }
+        guard !fp_hasFirstChangeSaved else {
+            fp_scheduleCommitSave()
+            return
+        }
         fp_hasFirstChangeSaved = true
         fp_performAutoSave()
+    }
+
+    /// Saves shortly after a cell commits its value. The periodic timer no longer calls endEditing, so
+    /// without this a committed edit could wait up to a full timer interval before reaching the draft.
+    /// Debounced so editing cell after cell builds the snapshot once, not on every commit.
+    private func fp_scheduleCommitSave() {
+        fp_commitSaveWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in self?.fp_performAutoSave() }
+        fp_commitSaveWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: workItem)
     }
 
     // MARK: Delete draft
 
     func fp_deleteDraft() {
+        // A commit save still waiting would write the draft back after it was deleted.
+        fp_commitSaveWorkItem?.cancel()
+        fp_commitSaveWorkItem = nil
         // The draft is gone, so the next auto-save must write one even if the data looks unchanged.
         let forget = { [weak self] in
             self?.fp_lastSavedFingerprint = nil
