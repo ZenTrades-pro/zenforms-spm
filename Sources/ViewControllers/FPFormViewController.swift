@@ -215,6 +215,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     var attachmentIndex:IndexPath?
     var isFileAttachedInIndex = [IndexPath:Bool]()
     var isInitialReload: Bool = true
+    /// Set when reloadFormTableSafely() runs while the form is off screen; the reload then happens in viewWillAppear.
+    private var needsFormTableReload = false
     var tableAttachementParentIndexPath:IndexPath?
     var tableAttachementChildIndexPath:IndexPath?
     var tableAttachementcoloumnIndex:Int?
@@ -457,6 +459,11 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if needsFormTableReload {
+            // A reload was requested while the form was covered (pushed or presented screen): apply it now.
+            needsFormTableReload = false
+            formTableView.reloadData()
+        }
         FPFormsServiceManager.getZenFormConstants()
         setupNavBar()
         IQKeyboardManager.shared.isEnabled = true
@@ -545,7 +552,13 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
 
     private func reloadFormTableSafely() {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
+            guard let self = self, self.isViewLoaded else { return }
+            guard self.view.window != nil else {
+                // Off screen: don't reload now, but don't drop it either. viewWillAppear applies it.
+                self.needsFormTableReload = true
+                return
+            }
+            self.needsFormTableReload = false
             self.formTableView.reloadData()
         }
     }
@@ -3212,11 +3225,11 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
             let validPaths = indexPaths.filter { $0.row >= 0 && $0.row < tableViewRows && $0.section == section }
             guard !validPaths.isEmpty else { return }
 
-            DispatchQueue.main.async{
-                self.formTableView.beginUpdates()
-                self.formTableView.reloadRows(at: validPaths, with: .automatic)
-                self.formTableView.endUpdates()
-            }
+            // Same main-queue pass as the row-count check above: deferring again let the count change in
+            // between, and reloadRows then throws "Invalid update: invalid number of rows".
+            self.formTableView.beginUpdates()
+            self.formTableView.reloadRows(at: validPaths, with: .automatic)
+            self.formTableView.endUpdates()
         }
     }
     
