@@ -409,12 +409,17 @@ class FPReasonAiCell : UITableViewCell {
                 reason.append("Please return the result in Spanish (Mexican)")
             }
             FPFormsServiceManager.getRecommendationSuggestions(reason: reason,completion: { result , error in
-                if let error = error{
-                  //  FPUtility.showErrorMessage(nil, withTitle: "", withWarningMessage: error.localizedDescription)
+                // The network layer calls back on a background queue. Reloading the collection view
+                // there left layout pending on that thread, and it ran when the thread exited, crashing
+                // with "Modifications to the layout engine must not be performed from a background thread".
+                DispatchQueue.main.async {
+                    if let error = error{
+                      //  FPUtility.showErrorMessage(nil, withTitle: "", withWarningMessage: error.localizedDescription)
+                    }
+                    self.aiSuggestionData = result
+                    self.collectionViewSuggestion.reloadData()
+                    FPFormDataHolder.shared.saveAiSuggestion(suggestion: self.aiSuggestionData, indexPath: self.indexPath!)
                 }
-                self.aiSuggestionData = result
-                self.collectionViewSuggestion.reloadData()
-                FPFormDataHolder.shared.saveAiSuggestion(suggestion: self.aiSuggestionData, indexPath: self.indexPath!)
             })
         }
     }

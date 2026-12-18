@@ -504,9 +504,12 @@ struct FPDeficiencyReasonAiCell: View {
         }
         showLoadingSuggestions = true
         FPFormsServiceManager.getRecommendationSuggestions(reason: reason,completion: { result , error in
-            aiSuggestionData = result
-            showLoadingSuggestions = false
-            FPFormDataHolder.shared.saveAiSuggestion(suggestion: result, indexPath: fieldIndexPath)
+            // The network layer calls back on a background queue; view state must change on main.
+            DispatchQueue.main.async {
+                aiSuggestionData = result
+                showLoadingSuggestions = false
+                FPFormDataHolder.shared.saveAiSuggestion(suggestion: result, indexPath: fieldIndexPath)
+            }
         })
     }
     
@@ -518,10 +521,13 @@ struct FPDeficiencyReasonAiCell: View {
         showRedactedChecklist = true
         showChecklist = true
         FPFormsServiceManager.getRecommendationCheckList(recommendation: strRecommendation ,checkListData: checkListArray, completion: { result , error in
-            showRedactedChecklist = false
-            if result.count != 0{
-                checkListData = result
-                FPFormDataHolder.shared.saveAiCheckList(checkList: result, indexPath: fieldIndexPath)
+            // The network layer calls back on a background queue; view state must change on main.
+            DispatchQueue.main.async {
+                showRedactedChecklist = false
+                if result.count != 0{
+                    checkListData = result
+                    FPFormDataHolder.shared.saveAiCheckList(checkList: result, indexPath: fieldIndexPath)
+                }
             }
         })
     }
