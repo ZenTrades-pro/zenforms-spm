@@ -1709,41 +1709,47 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                                     if error == nil {
                                         let clearId = serverForm?.sqliteId?.stringValue ?? snapshotFormLocalId
                                         self?.fpClearAllTableDrafts(formLocalId: clearId)
-                                        // Update session ID to use sqliteId if it became available after save
-                                        FPFormDataHolder.shared.updateSessionIdWithSqliteId()
+                                    }
+                                    // This callback arrives on a background queue. FPFormDataHolder.shared is a
+                                    // struct the main thread reads all the time, so writing it here raced those
+                                    // reads and over-released the old form (SIGABRT in customForm.setter).
+                                    DispatchQueue.main.async { [weak self] in
+                                        if error == nil {
+                                            // Update session ID to use sqliteId if it became available after save
+                                            FPFormDataHolder.shared.updateSessionIdWithSqliteId()
 
-                                        if isDismiss{
-                                            DispatchQueue.main.async { [weak self] in
-                                                guard let self = self else { return }
-                                                if form.objectId == nil {
-                                                    // New form: stop loader, then refresh list + dismiss.
-                                                    self.stopLoadings()
-                                                    self.delegate?.refreshListNeeded(showLoader: isDismiss)
-                                                    self.dismiss()
-                                                } else {
-                                                    // Existing form: keep loader running while the host fetches local DB.
-                                                    self.delegate?.formUpdated(completion: { [weak self] in
-                                                        self?.dismiss()
-                                                    })
+                                            if isDismiss{
+                                                if let self = self {
+                                                    if form.objectId == nil {
+                                                        // New form: stop loader, then refresh list + dismiss.
+                                                        self.stopLoadings()
+                                                        self.delegate?.refreshListNeeded(showLoader: isDismiss)
+                                                        self.dismiss()
+                                                    } else {
+                                                        // Existing form: keep loader running while the host fetches local DB.
+                                                        self.delegate?.formUpdated(completion: { [weak self] in
+                                                            self?.dismiss()
+                                                        })
+                                                    }
                                                 }
+                                            } else {
+                                                self?.stopLoadings()
                                             }
-                                        } else {
+                                            if isRefreshForm, let serverForm = serverForm{
+                                                let fpform = serverForm
+                                                fpform.isSyncedToServer = true
+                                                fpform.sqliteId = FPFormDataHolder.shared.customForm?.sqliteId
+                                                let sortedSection = serverForm.sections?.sorted(by:{$0.sortPosition ?? "" < $1.sortPosition ?? ""}) ?? []
+                                                fpform.sections = []
+                                                fpform.sections?.append(contentsOf: sortedSection)
+                                                FPFormDataHolder.shared.customForm = fpform
+                                            }
+                                            completion?(true)
+                                        }else {
                                             self?.stopLoadings()
+                                            FPUtility.showSaveFailedAlert(error: error)
+                                            completion?(false)
                                         }
-                                        if isRefreshForm, let serverForm = serverForm{
-                                            let fpform = serverForm
-                                            fpform.isSyncedToServer = true
-                                            fpform.sqliteId = FPFormDataHolder.shared.customForm?.sqliteId
-                                            let sortedSection = serverForm.sections?.sorted(by:{$0.sortPosition ?? "" < $1.sortPosition ?? ""}) ?? []
-                                            fpform.sections = []
-                                            fpform.sections?.append(contentsOf: sortedSection)
-                                            FPFormDataHolder.shared.customForm = fpform
-                                        }
-                                        completion?(true)
-                                    }else {
-                                        self?.stopLoadings()
-                                        FPUtility.showSaveFailedAlert(error: error)
-                                        completion?(false)
                                     }
                                 }
                             }
@@ -1848,25 +1854,29 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 form.isSyncedToServer = false
                 form.isActive = true
                 FPFormsServiceManager.upsertLocalData(ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId, form: form) { form, error in
-                    FPFormDataHolder.shared.updateSessionIdWithSqliteId()
-                    let group = DispatchGroup()
-                    for linking in FPFormDataHolder.shared.arrLinkingDB{
-                        let updated = linking
-                        updated.customFormLocalId = form?.sqliteId
-                        updated.isNotConfirmed = false
-                        group.enter()
-                        AssetFormLinkingDatabaseManager().upsert(item: updated) { _ in
-                            group.leave()
+                    // The database calls back on a background queue; FPFormDataHolder.shared is only safe to
+                    // change on the main thread (see proceedSaveForm).
+                    DispatchQueue.main.async {
+                        FPFormDataHolder.shared.updateSessionIdWithSqliteId()
+                        let group = DispatchGroup()
+                        for linking in FPFormDataHolder.shared.arrLinkingDB{
+                            let updated = linking
+                            updated.customFormLocalId = form?.sqliteId
+                            updated.isNotConfirmed = false
+                            group.enter()
+                            AssetFormLinkingDatabaseManager().upsert(item: updated) { _ in
+                                group.leave()
+                            }
                         }
+                        FPFormDataHolder.shared.arrLinkingDB = []
+                        FPFormDataHolder.shared.customForm = form
+                        self.isNew = false
+                        if error == nil {
+                            // Only forget the failed files once they are safely recorded locally.
+                            self.untrackPersistedFailedUploadFiles()
+                        }
+                        completion?(error == nil)
                     }
-                    FPFormDataHolder.shared.arrLinkingDB = []
-                    FPFormDataHolder.shared.customForm = form
-                    self.isNew = false
-                    if error == nil {
-                        // Only forget the failed files once they are safely recorded locally.
-                        self.untrackPersistedFailedUploadFiles()
-                    }
-                    completion?(error == nil)
                 }
             }
             return
