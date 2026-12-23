@@ -1352,9 +1352,11 @@ class FPFormsServiceManager: NSObject {
             }
         }
         if shouldFetchOnline {
-            self.fetchFPFormTemplates(showLoader: showLoader, isBackground: isBackground) { result, _  in
+            self.fetchFPFormTemplates(showLoader: showLoader, isBackground: isBackground) { result, error in
                 FPUtility.hideHUD()
-                completion?(result, nil)
+                // Pass the error on: with asset inspection a failed refresh still returns the saved templates,
+                // and the app needs the error to tell it apart from a successful one.
+                completion?(result, error)
             }
         }else {
             FPFormsDatabaseManager().fetchFPFormTemplatesFromLocal() { forms in
