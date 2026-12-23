@@ -207,12 +207,16 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     /// under normal UI interaction, but writes target this captured value regardless, so
     /// autofill can never land in whatever section happens to be current at apply time.
     private var sectionAutofillTargetSection: Int = 0
+    /// Field values from just before the last section autofill Fill, so the toast's Undo can put them back.
+    private var sectionAutofillUndoSnapshot: (section: Int, entries: [(row: Int, value: String, reasons: String, isRadio: Bool)])?
     var pickerView: UIPickerView?
     var isAnalysed: Bool = false
     var isPreviousForm: Bool = false
     var attachmentIndex:IndexPath?
     var isFileAttachedInIndex = [IndexPath:Bool]()
     var isInitialReload: Bool = true
+    /// Set when reloadFormTableSafely() runs while the form is off screen; the reload then happens in viewWillAppear.
+    private var needsFormTableReload = false
     var tableAttachementParentIndexPath:IndexPath?
     var tableAttachementChildIndexPath:IndexPath?
     var tableAttachementcoloumnIndex:Int?
@@ -455,6 +459,11 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if needsFormTableReload {
+            // A reload was requested while the form was covered (pushed or presented screen): apply it now.
+            needsFormTableReload = false
+            formTableView.reloadData()
+        }
         FPFormsServiceManager.getZenFormConstants()
         setupNavBar()
         IQKeyboardManager.shared.isEnabled = true
@@ -507,7 +516,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         super.viewDidAppear(animated)
         if isInitialReload{
             isInitialReload.toggle()
-            self.formTableView.reloadData()
+            reloadFormTableSafely()
         }
         // A small delay so btnSectionAutofill's hidden/visible state (set during
         // refreshSection, which the reloadData() above can still be settling) has
@@ -538,8 +547,19 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
 
         // Force table reload to release cell references and their hosted SwiftUI views
         // if the view is currently visible
-        if isViewLoaded && view.window != nil {
-            formTableView.reloadData()
+        reloadFormTableSafely()
+    }
+
+    private func reloadFormTableSafely() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isViewLoaded else { return }
+            guard self.view.window != nil else {
+                // Off screen: don't reload now, but don't drop it either. viewWillAppear applies it.
+                self.needsFormTableReload = true
+                return
+            }
+            self.needsFormTableReload = false
+            self.formTableView.reloadData()
         }
     }
     
@@ -1418,7 +1438,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     }
                     DispatchQueue.main.async {
                         FPUtility.hideHUD()
-                        self?.formTableView.reloadData()
+                        self?.reloadFormTableSafely()
                     }
                 }
             }
@@ -1689,41 +1709,47 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                                     if error == nil {
                                         let clearId = serverForm?.sqliteId?.stringValue ?? snapshotFormLocalId
                                         self?.fpClearAllTableDrafts(formLocalId: clearId)
-                                        // Update session ID to use sqliteId if it became available after save
-                                        FPFormDataHolder.shared.updateSessionIdWithSqliteId()
+                                    }
+                                    // This callback arrives on a background queue. FPFormDataHolder.shared is a
+                                    // struct the main thread reads all the time, so writing it here raced those
+                                    // reads and over-released the old form (SIGABRT in customForm.setter).
+                                    DispatchQueue.main.async { [weak self] in
+                                        if error == nil {
+                                            // Update session ID to use sqliteId if it became available after save
+                                            FPFormDataHolder.shared.updateSessionIdWithSqliteId()
 
-                                        if isDismiss{
-                                            DispatchQueue.main.async { [weak self] in
-                                                guard let self = self else { return }
-                                                if form.objectId == nil {
-                                                    // New form: stop loader, then refresh list + dismiss.
-                                                    self.stopLoadings()
-                                                    self.delegate?.refreshListNeeded(showLoader: isDismiss)
-                                                    self.dismiss()
-                                                } else {
-                                                    // Existing form: keep loader running while the host fetches local DB.
-                                                    self.delegate?.formUpdated(completion: { [weak self] in
-                                                        self?.dismiss()
-                                                    })
+                                            if isDismiss{
+                                                if let self = self {
+                                                    if form.objectId == nil {
+                                                        // New form: stop loader, then refresh list + dismiss.
+                                                        self.stopLoadings()
+                                                        self.delegate?.refreshListNeeded(showLoader: isDismiss)
+                                                        self.dismiss()
+                                                    } else {
+                                                        // Existing form: keep loader running while the host fetches local DB.
+                                                        self.delegate?.formUpdated(completion: { [weak self] in
+                                                            self?.dismiss()
+                                                        })
+                                                    }
                                                 }
+                                            } else {
+                                                self?.stopLoadings()
                                             }
-                                        } else {
+                                            if isRefreshForm, let serverForm = serverForm{
+                                                let fpform = serverForm
+                                                fpform.isSyncedToServer = true
+                                                fpform.sqliteId = FPFormDataHolder.shared.customForm?.sqliteId
+                                                let sortedSection = serverForm.sections?.sorted(by:{$0.sortPosition ?? "" < $1.sortPosition ?? ""}) ?? []
+                                                fpform.sections = []
+                                                fpform.sections?.append(contentsOf: sortedSection)
+                                                FPFormDataHolder.shared.customForm = fpform
+                                            }
+                                            completion?(true)
+                                        }else {
                                             self?.stopLoadings()
+                                            FPUtility.showSaveFailedAlert(error: error)
+                                            completion?(false)
                                         }
-                                        if isRefreshForm, let serverForm = serverForm{
-                                            let fpform = serverForm
-                                            fpform.isSyncedToServer = true
-                                            fpform.sqliteId = FPFormDataHolder.shared.customForm?.sqliteId
-                                            let sortedSection = serverForm.sections?.sorted(by:{$0.sortPosition ?? "" < $1.sortPosition ?? ""}) ?? []
-                                            fpform.sections = []
-                                            fpform.sections?.append(contentsOf: sortedSection)
-                                            FPFormDataHolder.shared.customForm = fpform
-                                        }
-                                        completion?(true)
-                                    }else {
-                                        self?.stopLoadings()
-                                        FPUtility.showSaveFailedAlert(error: error)
-                                        completion?(false)
                                     }
                                 }
                             }
@@ -1828,25 +1854,29 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 form.isSyncedToServer = false
                 form.isActive = true
                 FPFormsServiceManager.upsertLocalData(ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId, form: form) { form, error in
-                    FPFormDataHolder.shared.updateSessionIdWithSqliteId()
-                    let group = DispatchGroup()
-                    for linking in FPFormDataHolder.shared.arrLinkingDB{
-                        let updated = linking
-                        updated.customFormLocalId = form?.sqliteId
-                        updated.isNotConfirmed = false
-                        group.enter()
-                        AssetFormLinkingDatabaseManager().upsert(item: updated) { _ in
-                            group.leave()
+                    // The database calls back on a background queue; FPFormDataHolder.shared is only safe to
+                    // change on the main thread (see proceedSaveForm).
+                    DispatchQueue.main.async {
+                        FPFormDataHolder.shared.updateSessionIdWithSqliteId()
+                        let group = DispatchGroup()
+                        for linking in FPFormDataHolder.shared.arrLinkingDB{
+                            let updated = linking
+                            updated.customFormLocalId = form?.sqliteId
+                            updated.isNotConfirmed = false
+                            group.enter()
+                            AssetFormLinkingDatabaseManager().upsert(item: updated) { _ in
+                                group.leave()
+                            }
                         }
+                        FPFormDataHolder.shared.arrLinkingDB = []
+                        FPFormDataHolder.shared.customForm = form
+                        self.isNew = false
+                        if error == nil {
+                            // Only forget the failed files once they are safely recorded locally.
+                            self.untrackPersistedFailedUploadFiles()
+                        }
+                        completion?(error == nil)
                     }
-                    FPFormDataHolder.shared.arrLinkingDB = []
-                    FPFormDataHolder.shared.customForm = form
-                    self.isNew = false
-                    if error == nil {
-                        // Only forget the failed files once they are safely recorded locally.
-                        self.untrackPersistedFailedUploadFiles()
-                    }
-                    completion?(error == nil)
                 }
             }
             return
@@ -2073,7 +2103,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 guard let self = self else { return }
                 FPUtility.hideHUD()
                 self.initializeView()
-                self.formTableView.reloadData()
+                self.reloadFormTableSafely()
             }
         }
     }
@@ -3197,9 +3227,7 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
             
             // If the counts don't match, reloadData is the only safe way to recover
             if tableViewRows != dataSourceRows {
-                DispatchQueue.main.async{
-                    self.formTableView.reloadData()
-                }
+                self.reloadFormTableSafely()
                 return
             }
             
@@ -3207,11 +3235,11 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
             let validPaths = indexPaths.filter { $0.row >= 0 && $0.row < tableViewRows && $0.section == section }
             guard !validPaths.isEmpty else { return }
 
-            DispatchQueue.main.async{
-                self.formTableView.beginUpdates()
-                self.formTableView.reloadRows(at: validPaths, with: .automatic)
-                self.formTableView.endUpdates()
-            }
+            // Same main-queue pass as the row-count check above: deferring again let the count change in
+            // between, and reloadRows then throws "Invalid update: invalid number of rows".
+            self.formTableView.beginUpdates()
+            self.formTableView.reloadRows(at: validPaths, with: .automatic)
+            self.formTableView.endUpdates()
         }
     }
     
@@ -3434,11 +3462,6 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
                 }
         }
         .margins(.all, 0)
-        
-        if isInitialReload {
-            isInitialReload.toggle()
-            self.formTableView.reloadData()
-        }
         return cell ?? UITableViewCell()
     }
     
@@ -3864,7 +3887,8 @@ extension FPFormViewController: UIImagePickerControllerDelegate{
                     let metadata = picker.sourceType == .camera ? info[.mediaMetadata] as? [String: Any] : nil
                     DispatchQueue.global(qos: .utility).async { [weak self] in
                         guard let self = self else { return }
-                        guard let imageData = autoreleasepool(invoking: { FPImageEXIFHelper.jpegData(from: chosenImage, metadata: metadata, compressionQuality: 1.0) }) else { return }
+                        // 0.9 looks the same and is 2-3x smaller than 1.0 (less memory while saving, less disk until upload).
+                        guard let imageData = autoreleasepool(invoking: { FPImageEXIFHelper.jpegData(from: chosenImage, metadata: metadata, compressionQuality: 0.9) }) else { return }
                         var savedFileURL: URL?
                         do {
                             let documentDirectory = try self.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)
@@ -4044,7 +4068,7 @@ extension  FPFormViewController: UIDocumentPickerDelegate{
                         let filesMsg = FPLocalizationHelper.localizeWith(args: [arrNames.joined(separator: ", ")], key: "msg_detectedExecutablesfiles")
                         _  = FPUtility.showAlertController(title: FPLocalizationHelper.localize("msg_executablesfilesNotSupported"), message:filesMsg, completion:nil)
                     }
-                    self.formTableView.reloadData()
+                    self.reloadFormTableSafely()
                 }
             }
         }
@@ -4454,6 +4478,9 @@ extension FPFormViewController {
             },
             onApply: { [weak self] candidates in
                 self?.applySectionAutofillCandidates(candidates)
+            },
+            onUndo: { [weak self] in
+                self?.undoSectionAutofill()
             }
         )
         coordinator.allowsPhotoCapture = false
@@ -4744,6 +4771,7 @@ extension FPFormViewController {
     private func applySectionAutofillCandidates(_ candidates: [ZTAutofillCandidate]) {
         autofillLog("[AUTOFILL] applying \(candidates.count) accepted candidate(s) to section \(sectionAutofillTargetSection): \(candidates.map { "\($0.label)=\($0.value)" })")
         var touchedRows: [IndexPath] = []
+        var undoEntries: [(row: Int, value: String, reasons: String, isRadio: Bool)] = []
         for candidate in candidates {
             guard let rowIndex = sectionAutofillRowIndexByCandidateId[candidate.id] else {
                 autofillLog("[AUTOFILL] WARNING — accepted candidate \"\(candidate.label)\" has no known row index, skipping write")
@@ -4758,6 +4786,9 @@ extension FPFormViewController {
             // updateRowWith(reasons:value:...) — pass the field's existing `reasons` JSON
             // through unchanged so only the selected segment value changes.
             let fieldContext = sectionAutofillFieldsInFlight.first { $0.field.templateId == candidate.id }
+            if let current = FPFormDataHolder.shared.getRowForSection(sectionAutofillTargetSection, at: rowIndex) {
+                undoEntries.append((rowIndex, current.value ?? "", current.reasons ?? "", fieldContext?.uiType == .BUTTON_RADIO))
+            }
             if fieldContext?.uiType == .BUTTON_RADIO {
                 FPFormDataHolder.shared.updateRowWith(
                     reasons: fieldContext?.field.reasons ?? "",
@@ -4771,6 +4802,7 @@ extension FPFormViewController {
             touchedRows.append(IndexPath(row: rowIndex, section: 0))
         }
         guard !touchedRows.isEmpty else { return }
+        sectionAutofillUndoSnapshot = (sectionAutofillTargetSection, undoEntries)
         hasDataChanges = true
         // Only refresh the table if the target section is still the one on screen — if the
         // user somehow navigated away mid-flow, the data is already written correctly, but
@@ -4778,6 +4810,22 @@ extension FPFormViewController {
         // render correctly whenever they come back to the target section.
         guard sectionAutofillTargetSection == self.section else { return }
         safeReloadRows(touchedRows)
+    }
+
+    /// The toast's Undo: writes back the values the last Fill replaced, through the same setters Fill used.
+    private func undoSectionAutofill() {
+        guard let snapshot = sectionAutofillUndoSnapshot else { return }
+        sectionAutofillUndoSnapshot = nil
+        autofillLog("[AUTOFILL] undo — restoring \(snapshot.entries.count) field(s) in section \(snapshot.section)")
+        for entry in snapshot.entries {
+            if entry.isRadio {
+                FPFormDataHolder.shared.updateRowWith(reasons: entry.reasons, value: entry.value, inSection: snapshot.section, atIndex: entry.row)
+            } else {
+                FPFormDataHolder.shared.updateRowWith(value: entry.value, inSection: snapshot.section, atIndex: entry.row)
+            }
+        }
+        guard snapshot.section == self.section else { return }
+        safeReloadRows(snapshot.entries.map { IndexPath(row: $0.row, section: 0) })
     }
 
     // Same UserDefaults key `UserDefaults.isAIFeaturesEnabled` (crm/Extension + UserDefaults.swift)
@@ -4855,6 +4903,9 @@ extension FPFormViewController {
         let bannerView = ZTFormAutofillAppliedBannerView(coordinator: coordinator)
         let wrapped = AnyView(bannerView.padding(.horizontal, 16).padding(.bottom, 12))
         let hostController = UIHostingController(rootView: wrapped)
+        // Only leading/trailing/bottom are pinned, so without this the host has 0 height
+        // and taps on the toast's Undo and thumbs fall through to the form underneath.
+        hostController.sizingOptions = .intrinsicContentSize
         hostController.view.backgroundColor = .clear
         hostController.view.translatesAutoresizingMaskIntoConstraints = false
 
@@ -4870,6 +4921,16 @@ extension FPFormViewController {
         ])
         hostController.didMove(toParent: self)
         sectionAutofillBannerHostController = hostController
+        // The host is sized to its content, and when no toast shows that is still a clear
+        // strip of bottom padding that would swallow taps on the form above the bottom bar.
+        // Only take touches while a toast is up.
+        hostController.view.isUserInteractionEnabled = false
+        coordinator.$feedbackToastState
+            .receive(on: RunLoop.main)
+            .sink { [weak hostController] toast in
+                hostController?.view.isUserInteractionEnabled = toast != nil
+            }
+            .store(in: &sectionAutofillCancellables)
     }
 
     // MARK: First-time spotlight tour

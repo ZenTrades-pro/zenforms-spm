@@ -431,7 +431,16 @@ class FPFormsServiceManager: NSObject {
                 domain: "ZenForms.MediaUpload", code: code,
                 userInfo: [NSLocalizedDescriptionKey: description]
             )
-            FPUtility.logMediaWriteFailure(error, context: context)
+            // Which file, where it was expected, its size (-1 = missing, 0 = empty) and which form.
+            let path = media.filePath ?? ""
+            let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? -1
+            let form = FPFormDataHolder.shared.customForm
+            FPUtility.logMediaWriteFailure(error, context: context, attributes: [
+                "attachment.path": (path as NSString).pathComponents.suffix(2).joined(separator: "/"),
+                "attachment.fileSize": size,
+                "form.id": form?.objectId ?? "",
+                "form.ticketId": form?.ticketId?.intValue ?? 0
+            ])
             completion(nil)
         }
 

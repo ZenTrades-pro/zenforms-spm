@@ -488,6 +488,25 @@ class TableContentCollectionViewCell: UICollectionViewCell {
         }
     }
     
+    /// Text typed into this cell that has not been committed yet (editing still in progress), with the
+    /// column key and the value exactly as `saveText` would store it. Lets the periodic auto-save include
+    /// it without ending editing, which would close the keyboard. Date/time cells are excluded: their
+    /// value comes from the picker and is committed by `saveText` when editing ends.
+    func fp_inProgressEdit() -> (indexPath: IndexPath, key: String, value: String)? {
+        guard let data, let indexPath = childTableIndex else { return nil }
+        let text: String
+        if tblTextField?.isFirstResponder == true {
+            text = tblTextField.text ?? ""
+        } else if tblTextView?.isFirstResponder == true {
+            text = tblTextView.text ?? ""
+        } else {
+            return nil
+        }
+        if ["DATE", "TIME", "DATE_TIME", "YEAR"].contains(data.dataType) { return nil }
+        let dbValue = FPUtility().getSQLiteSpecialCharsCompatibleString(value: text, isForLocal: true) ?? text
+        return (indexPath, data.key, dbValue)
+    }
+
     private func saveText(text:String){
         if var columnData = data{
             var tblValue = text

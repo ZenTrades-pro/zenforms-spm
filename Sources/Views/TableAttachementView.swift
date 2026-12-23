@@ -417,7 +417,8 @@ extension TableAttachementView: UIImagePickerControllerDelegate{
                 let metadata = picker.sourceType == .camera ? info[.mediaMetadata] as? [String: Any] : nil
                 DispatchQueue.global(qos: .utility).async { [weak self] in
                     guard let self = self else { return }
-                    guard let imageData = autoreleasepool(invoking: { FPImageEXIFHelper.jpegData(from: chosenImage, metadata: metadata, compressionQuality: 1.0) }) else { return }
+                    // 0.9 looks the same and is 2-3x smaller than 1.0 (less memory while saving, less disk until upload).
+                    guard let imageData = autoreleasepool(invoking: { FPImageEXIFHelper.jpegData(from: chosenImage, metadata: metadata, compressionQuality: 0.9) }) else { return }
                     var savedFileURL: URL?
                     do {
                         let documentDirectory = try self.fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor:nil, create:true)

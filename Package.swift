@@ -42,7 +42,7 @@ let package = Package(
         .package(url: "https://github.com/ZenTrades-pro/RSSelectionMenu.git", branch: "master"),
         .package(url: "https://github.com/ZenTrades-pro/SSMediaManager", branch: "main"),
         .package(url: "https://github.com/ZenTrades-pro/ZTExpressionEngine", branch: "main"),
-        .package(url: "https://github.com/vishalrana-zt/ZTAIServices.git", branch: "spm-package")
+        .package(url: "https://github.com/vishalrana-zt/ZTAIServices.git", branch: "autofill-support-new-asset")
     ],
     targets: [
         .target(
