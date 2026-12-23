@@ -366,6 +366,15 @@ public final class ZenForms {
             completion(forms)
         }
     }
+
+    /// Same as `fetchZenFormTemplates`, but also passes the error, so a caller can tell a failed online refresh
+    /// apart from a successful one. With asset inspection on, a failed refresh still returns the templates
+    /// already saved on the device, so the list alone doesn't show that the server request failed.
+    public class func fetchZenFormTemplates(shouldFetchOnline: Bool, showLoader: Bool, isOnlyActive: Bool, isBackground: Bool = false, completionWithError: @escaping (_ forms: [FPForms], _ error: Error?) -> ()) {
+        FPFormsServiceManager.getFPFormTemplates(shouldFetchOnline: shouldFetchOnline, showLoader: showLoader, isOnlyActive: isOnlyActive, isBackground: isBackground) { forms, error in
+            completionWithError(forms, error)
+        }
+    }
     
     public class func insertAllFPForms(forms: [FPForms], ticketId:NSNumber, serviceAddressId:Int? = nil, completion: @escaping (() -> ())) {
         FPFormsDatabaseManager().insertAllFPForms(forms: forms, ticketId: ticketId, moduleId: FPFormMduleId, serviceAddressId: serviceAddressId) {
