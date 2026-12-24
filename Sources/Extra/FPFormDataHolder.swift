@@ -87,7 +87,12 @@ struct FPFormDataHolder{
     
     //Kept section array as in future their could be more then one  sctions for same type
     private var hiddenSections:[String:[FPSectionDetails]]?
-    public var sections:[FPSectionDetails]?
+    /// Always in screen order (`sortPosition`), so an index from the form screen points at the same section
+    /// here. The database returns sections in row order, which changes after a sync: a scan then moved the
+    /// wrong section, and the server rejected the form with "Duplicate entry" (BB-14598, form 277699).
+    public var sections:[FPSectionDetails]? {
+        didSet { sections?.sort { ($0.sortPosition ?? "") < ($1.sortPosition ?? "") } }
+    }
     private var rows :[IndexPath:Int] = [:]
     private var tableComponents :[IndexPath:TableComponent] = [:]
     private var filesAtIndex:[IndexPath:[SSMedia]] = [:]
@@ -430,6 +435,11 @@ struct FPFormDataHolder{
         
     public func getSection(at index:Int)-> FPSectionDetails?{
         return getFormSections()[safe:index]
+    }
+    
+    /// Marks the visible section at `index` as changed, so the next full form update includes it.
+    func markSectionUnsynced(at index: Int) {
+        getSection(at: index)?.isSyncedToServer = false
     }
     
     public func getScannebleSection() -> FPSectionDetails?{

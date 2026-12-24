@@ -163,15 +163,13 @@ class FPFormsServiceManager: NSObject {
             let serverSections = serverform.sections ?? []
             let localSqliteId = localForm.sqliteId ?? 0
             let group = DispatchGroup()
-            serverSections.forEach { section in
+            for (section, localSection) in FPSectionReconciler.pairs(server: serverSections, local: localForm.sections ?? []) {
                 section.moduleEntityLocalId = localSqliteId
-                if let localSection = localForm.sections?.filter({$0.sortPosition == section.sortPosition}).first {
-                    section.sqliteId = localSection.sqliteId
-                    FPSectionDetailsDatabaseManager().deleteSectionDetails(forArray: [localSection])
-                    group.enter()
-                    FPSectionDetailsDatabaseManager().insertSectionDetails([section], localSqliteId) { _ in
-                        group.leave()
-                    }
+                section.sqliteId = localSection.sqliteId
+                FPSectionDetailsDatabaseManager().deleteSectionDetails(forArray: [localSection])
+                group.enter()
+                FPSectionDetailsDatabaseManager().insertSectionDetails([section], localSqliteId) { _ in
+                    group.leave()
                 }
             }
             // Wait for all section writes to commit before fetching — prevents the list
@@ -715,8 +713,9 @@ class FPFormsServiceManager: NSObject {
                 if !formOnline.hasFormTypeMetadata { formOnline.copyInspectionContext(from: form) }
                 
                 if let localSection = FPFormDataHolder.shared.getSection(at: sectionIndex){
-                    if let serverSection = formOnline.sections?.first(where: { $0.sortPosition == localSection.sortPosition }) as? FPSectionDetails{
+                    if let serverSection = FPSectionReconciler.serverSection(for: localSection, in: formOnline.sections ?? [], allLocal: FPFormDataHolder.shared.getFormSectionsWithHidden()) {
                         serverSection.sqliteId = localSection.sqliteId
+                        serverSection.sortPosition = FPSectionReconciler.position(local: localSection.sortPosition, server: serverSection.sortPosition)
                         
                         // MARK: Reconcile local ↔ server fields safely
                         var localByObjectId: [Int: NSNumber] = [:]
@@ -762,26 +761,18 @@ class FPFormsServiceManager: NSObject {
                         }
                         
                         var sections = FPFormDataHolder.shared.sections ?? []
-                        var replaceIndex: Int?
                         
-                        if let localObjectId = localSection.objectId {
-                            replaceIndex = sections.firstIndex { $0.objectId == localObjectId }
-                        }
-                        
-                        if replaceIndex == nil, let sort = localSection.sortPosition {
-                            replaceIndex = sections.firstIndex { $0.sortPosition == sort }
-                        }
-                        
-                        if let idx = replaceIndex {
+                        if let idx = sections.firstIndex(where: { $0 === localSection }) {
                             sections[idx] = serverSection
                         } else {
                             sections.append(serverSection)
                         }
                         
                         // Fix: Specifically reconcile the Scanner section's sortPosition if it changed on server
-                        if let localScanner = FPFormDataHolder.shared.getScannebleSection(){
+                        // (when the scanner itself was saved, that is already done above)
+                        if let localScanner = FPFormDataHolder.shared.getScannebleSection(), localScanner !== localSection {
                             if let serverScanner = formOnline.sections?.first(where: { $0.objectId == localScanner.objectId }) {
-                                localScanner.sortPosition = serverScanner.sortPosition
+                                localScanner.sortPosition = FPSectionReconciler.position(local: localScanner.sortPosition, server: serverScanner.sortPosition)
                                 if let scannerIdx = sections.firstIndex(where: { $0.objectId == localScanner.objectId }) {
                                     sections[scannerIdx] = localScanner
                                 }

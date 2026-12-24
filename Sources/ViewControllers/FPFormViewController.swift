@@ -212,6 +212,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     var pickerView: UIPickerView?
     var isAnalysed: Bool = false
     var isPreviousForm: Bool = false
+    /// True once this screen may have written a section to the local DB (a section save or an added section).
+    var mayHaveSavedSections = false
     var attachmentIndex:IndexPath?
     var isFileAttachedInIndex = [IndexPath:Bool]()
     var isInitialReload: Bool = true
@@ -706,6 +708,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     FPFormsServiceManager.uploadTableAttachmentsForCurrentSection(section: self.previousSection) { [weak self] isTableAttachmentUploaded in
                         if(isTableAttachmentUploaded){
                             self?.fp_hideUploadStatusStrip()
+                            self?.mayHaveSavedSections = true
                             FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self?.ticketId ?? 0, section: formSection, form: form) { [weak self] form, error in
                                 guard error == nil else {
                                     FPUtility.printErrorAndShowAlert(error: error)
@@ -901,6 +904,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     FPFormsServiceManager.uploadTableAttachmentsForCurrentSection(section: self.section) { isTableAttachmentUploaded in
                         if(isTableAttachmentUploaded){
                             self.fp_hideUploadStatusStrip()
+                            self.mayHaveSavedSections = true
                             FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: formSection, form: form) { [weak self] form, error in
                                 // Called back on a background queue; section state and UI belong on main.
                                 DispatchQueue.main.async {
@@ -1038,6 +1042,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     FPFormsServiceManager.uploadTableAttachmentsForCurrentSection(section: self.section) { isTableAttachmentUploaded in
                         if(isTableAttachmentUploaded){
                             self.fp_hideUploadStatusStrip()
+                            self.mayHaveSavedSections = true
                             FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: formSection, form: form) { [weak self] form, error in
                                 // Called back on a background queue; section state and UI belong on main.
                                 DispatchQueue.main.async {
@@ -1205,6 +1210,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
             if(sections.count>0){
                 if let asset = assetData.assetSection{
                     if(!isRescan){
+                        self.mayHaveSavedSections = true
                         FPFormDataHolder.shared
                             .addSection(
                                 sections.first!,
@@ -1226,6 +1232,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                             )
                     }else{
                         let prevSection = FPFormDataHolder.shared.getSection(at: self.section)
+                        self.mayHaveSavedSections = true
                         FPFormDataHolder.shared
                             .updateAssetSection(
                                 sections.first!,
@@ -1305,6 +1312,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     }
     
     func addDynamicSection(section:FPSectionDetails, at sectionIndex:Int){
+        self.mayHaveSavedSections = true
         FPFormDataHolder.shared.addDynamicSection(section, at: sectionIndex) { status in
             self.handleSectionControlUI()
             if let _ = FPFormDataHolder.shared.customForm?.objectId{
@@ -1510,6 +1518,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
             finish()
             return
         }
+        self.mayHaveSavedSections = true
         FPFormsServiceManager.routeToOfflinePartialSaveCustomFormSection(ticketId: self.ticketId ?? 0, section: section, form: form) { [weak self] _, error in
             if error == nil {
                 self?.untrackPersistedFailedUploadFiles()
@@ -1529,10 +1538,14 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     }
     
     func continuePartialSave(form:FPForms, isDismiss:Bool, sectionIndex:Int, justScannedSection:Bool = false , completion: @escaping FPFormsServiceManager.successCompletionHandler){
+        mayHaveSavedSections = true
         if FPUtility.isConnectedToNetwork(),  form.isSyncedToServer == false{
             // Moving between sections must not validate the whole form: a mandatory field in a later
             // section would block the user from ever reaching it. The current section is validated by the
             // caller (validatePartialSectionToSave). Only a full close/save validates every section.
+            // The full update sends only unsynced sections, so mark the one being saved. Otherwise its edits are
+            // left out of the request and then overwritten by the server's reply.
+            FPFormDataHolder.shared.markSectionUnsynced(at: sectionIndex)
             self.saveForm(isDismiss: isDismiss, isRefreshForm: true, validateAllSections: isDismiss) { status in
                 completion(status)
             }
@@ -1653,7 +1666,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 // For existing forms, check if there are any changes
                 if !FPFormDataHolder.shared.hasFormChanged() {
                     // No changes detected - just dismiss without saving
-                    self.dismiss(isRefreshNeeded: false)
+                    self.closeWithoutSaving()
                     return
                 }
                 saveCurrentSection(isDismiss: true)
@@ -2261,8 +2274,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                         andHandler: { (action) in
                             AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
                             self.fpClearTableDraftsKeepingUnsyncedSections()
-                            // Dismiss without saving - no refresh needed
-                            self.dismiss(isRefreshNeeded: false)
+                            self.closeWithoutSaving()
                         },
                         withNegativeAction: FPLocalizationHelper.localize("Cancel"),
                         style: .default,
@@ -2275,13 +2287,25 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                 // Table drafts are kept here on purpose: hasFormChanged() ignores drafts, so a form reloaded
                 // from the server (empty table) looks unchanged even when an unsaved draft holds the user's rows.
                 // They are cleared by a confirmed discard, a save, or logout; the table editor still offers Restore.
-                // Dismiss without refresh since nothing changed
-                self.dismiss(isRefreshNeeded: false)
+                self.closeWithoutSaving()
             }
         }
     }
     
     
+    /// Closes an existing form without saving. Sections saved with Next/Previous or added earlier are already in the
+    /// local DB, but the list still holds the form as it was when opened, and would reopen that old copy. So reload
+    /// the list first, in the same order as a normal save.
+    func closeWithoutSaving() {
+        guard mayHaveSavedSections, let delegate else {
+            dismiss(isRefreshNeeded: false)
+            return
+        }
+        delegate.formUpdated(completion: { [weak self] in
+            self?.dismiss()
+        })
+    }
+
     func dismiss(isRefreshNeeded:Bool = false)  {
         stopLoadings()
         // resignFirstResponder() on the controller leaves the focused field's keyboard up; UIKit then
