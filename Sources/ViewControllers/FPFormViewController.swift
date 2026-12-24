@@ -290,6 +290,9 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         self.pickerView?.dataSource = self
         self.pickerView?.delegate = self
         txtFieldSection.inputView = pickerView
+        // Picker only, nothing is typed: with autocorrect on, UIKit blocks the main thread on tap (BB-14599)
+        txtFieldSection.autocorrectionType = .no
+        txtFieldSection.spellCheckingType = .no
         txtFieldSection.isUserInteractionEnabled = true
     }
     

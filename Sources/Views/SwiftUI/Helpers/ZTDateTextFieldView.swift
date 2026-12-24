@@ -39,17 +39,12 @@ struct ZTDateTextFieldView: UIViewRepresentable {
         tf.delegate = context.coordinator
         context.coordinator.textField = tf
         
-        // UIDatePicker as inputView
-        let picker = UIDatePicker()
-        picker.datePickerMode = datePickerMode ?? .date
-        picker.minimumDate = minDate
-        picker.maximumDate = maxDate
+        // Never typed into: with autocorrect on, UIKit blocks the main thread on tap.
+        tf.autocorrectionType = .no
+        tf.spellCheckingType = .no
         if let date = date{
-            picker.date = date
             tf.text = displayF.string(from: date)
         }
-        picker.preferredDatePickerStyle = .wheels
-        tf.inputView = picker
         
         let bar = UIToolbar();  bar.sizeToFit()
         let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace,
@@ -93,6 +88,23 @@ struct ZTDateTextFieldView: UIViewRepresentable {
                 parent.onDateSelected(nil)
             }
             tf.resignFirstResponder()
+        }
+        
+        /// Builds the date wheel on the first tap. Building one per date field while the form opened
+        /// was a large part of the freeze on open (BB-14599).
+        func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool {
+            if textField.inputView == nil {
+                let picker = UIDatePicker()
+                picker.datePickerMode = parent.datePickerMode ?? .date
+                picker.minimumDate = parent.minDate
+                picker.maximumDate = parent.maxDate
+                if let date = parent.date {
+                    picker.date = date
+                }
+                picker.preferredDatePickerStyle = .wheels
+                textField.inputView = picker
+            }
+            return true
         }
         
         // ‼️ NEW: ensure picker shows the value that is inside the text-field
