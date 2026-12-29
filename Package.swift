@@ -30,7 +30,7 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift", branch: "master"),
 
         // MARK: - Keyboard Management
-        .package(url: "https://github.com/hackiftekhar/IQKeyboardManager.git", branch: "master"),
+        .package(url: "https://github.com/ZenTrades-pro/IQKeyboardManager.git", branch: "fix/keyboard-reload-loop"),
 
         // MARK: - Utilities
         .package(url: "https://github.com/ashleymills/Reachability.swift", branch: "master"),

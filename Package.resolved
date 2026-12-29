@@ -49,10 +49,10 @@
     {
       "identity" : "iqkeyboardmanager",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/hackiftekhar/IQKeyboardManager.git",
+      "location" : "https://github.com/ZenTrades-pro/IQKeyboardManager.git",
       "state" : {
-        "branch" : "master",
-        "revision" : "99bd51b14e2243e0334f215872fc604658b42dc8"
+        "branch" : "fix/keyboard-reload-loop",
+        "revision" : "cdb8f4b051972b557fc147538774bb2faf682019"
       }
     },
     {
