@@ -462,6 +462,15 @@ public final class ZenForms {
         FPLogGate.suppress(for: seconds)
     }
 
+    /// Turns on extra log detail until the given dates; `nil` turns it off (the default).
+    /// - Parameters:
+    ///   - readLogsUntil: log successful database reads.
+    ///   - downloadBodiesUntil: log full bodies of large form downloads instead of a summary.
+    /// Error logs and write logs are always sent.
+    public class func setLogDetail(readLogsUntil: Date?, downloadBodiesUntil: Date?) {
+        FPLogDetail.set(readLogsUntil: readLogsUntil, downloadBodiesUntil: downloadBodiesUntil)
+    }
+
     public class func deleteFPForms(ticketId: NSNumber, forms: [FPForms], deleteDeficiencies:Bool, showLoader: Bool, completion: @escaping ((_ success: Bool, _ error: Error?) -> ())) {
         FPFormsServiceManager.deleteCustomForms(ticketId: ticketId, forms: forms, deleteDeficiencies: deleteDeficiencies, showLoader: showLoader, completion: completion)
     }

@@ -28,6 +28,31 @@ enum FPLogGate {
     }
 }
 
+/// Extra log detail that the host app can turn on for a limited time (see `ZenForms.setLogDetail`). Off by default.
+enum FPLogDetail {
+    private static let lock = NSLock()
+    private static var readLogsUntil: Date = .distantPast
+    private static var downloadBodiesUntil: Date = .distantPast
+
+    static func set(readLogsUntil: Date?, downloadBodiesUntil: Date?) {
+        lock.lock(); defer { lock.unlock() }
+        self.readLogsUntil = readLogsUntil ?? .distantPast
+        self.downloadBodiesUntil = downloadBodiesUntil ?? .distantPast
+    }
+
+    /// Log successful database reads.
+    static var isReadLoggingOn: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return Date() < readLogsUntil
+    }
+
+    /// Log the full body of large successful downloads instead of a summary.
+    static var isDownloadBodyLoggingOn: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return Date() < downloadBodiesUntil
+    }
+}
+
 /// Collects the SQL statements executed by the common/fp/form/bulk save (which runs on a queue tagged
 /// with `key`) and sends one summary log per save instead of one log per statement.
 enum FPBulkSaveLogScope {

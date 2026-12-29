@@ -162,6 +162,9 @@ extension FPFormsApiName: FPEndPointType {
             // (several MB); never log the whole body.
             ddLogerModal.summarizesSuccessBody = true
             ddLogerModal.errorBodyMaxBytes = 16_000
+        case .getPreviousFPForms, .getCustomFormsForTicket, .getFPFormDetails, .getCommonTemplates:
+            // Large downloads: summary only, unless full detail is turned on remotely. Errors stay in full.
+            ddLogerModal.summarizesSuccessBody = !FPLogDetail.isDownloadBodyLoggingOn
         default:
             break
         }
