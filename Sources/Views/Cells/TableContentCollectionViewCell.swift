@@ -22,7 +22,7 @@ class TableContentCollectionViewCell: UICollectionViewCell {
     @IBOutlet weak var btnAction: UIButton!
     var data: ColumnData?{
         didSet{
-            if let columnData  = data{
+            if !isKeepingSavedValue, let columnData  = data{
                 setupView(column: columnData)
             }
         }
@@ -53,6 +53,8 @@ class TableContentCollectionViewCell: UICollectionViewCell {
     /// self.data?.value directly — mutating data.value triggers didSet → setupView →
     /// resignFirstResponder, which dismisses the picker before the user taps Done.
     private var pendingPickerValue: String?
+    /// True while `saveText` copies the saved value into `data`, so that copy doesn't redraw the cell and close the keyboard.
+    private var isKeepingSavedValue = false
     var accessoryToolbar: UIToolbar {
         get {
             let toolbarFrame = CGRect(x: 0, y: 0, width: SCREEN_SIZE.width, height: 44)
@@ -517,6 +519,11 @@ class TableContentCollectionViewCell: UICollectionViewCell {
             pendingPickerValue = nil
             let dbValue = FPUtility().getSQLiteSpecialCharsCompatibleString(value: tblValue, isForLocal: true) ?? text
             columnData.value = dbValue
+            // The table doesn't reload this cell after an edit. Without this, the next tap on a date cell shows the old
+            // date and saves it over the new one.
+            isKeepingSavedValue = true
+            data = columnData
+            isKeepingSavedValue = false
             delegate?.updateData(at: childTableIndex!, with: columnData, filedData: nil)
         }
     }

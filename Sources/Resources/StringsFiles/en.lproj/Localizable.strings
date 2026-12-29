@@ -253,10 +253,14 @@
 "lbl_open_existing_compliance_form" = "Open Existing Form";
 
 /* Cancel prompt: tables whose unsaved rows Cancel deletes */
-"msg_cancel_table_rows_one" = "%1$@ has %2$d table rows that were never saved.";
-"msg_cancel_table_rows_one_single" = "%@ has 1 table row that was never saved.";
-"msg_cancel_table_rows_other" = "%d tables have rows that were never saved:";
 "msg_cancel_table_rows_item" = "• %1$@ (%2$d rows)";
 "msg_cancel_table_rows_item_single" = "• %@ (1 row)";
 "msg_cancel_table_rows_more" = "+ %d more";
-"msg_cancel_table_rows_loss" = "If you cancel, these rows and any other unsaved changes will be permanently lost.";
+"msg_cancel_title" = "Leave this form?";
+"msg_cancel_leave" = "Leave";
+"msg_cancel_keep_editing" = "Keep Editing";
+"msg_cancel_unsaved_header" = "Not saved yet:";
+"msg_cancel_unsaved_item" = "• %@";
+"msg_cancel_unsaved_loss" = "Unsaved changes will be lost if you leave now.";
+"msg_cancel_unsaved_loss_new_form" = "This new form and your changes will be removed if you leave now.";
+"msg_cancel_new_form_empty" = "This new form is not saved yet and will be removed if you leave now.";

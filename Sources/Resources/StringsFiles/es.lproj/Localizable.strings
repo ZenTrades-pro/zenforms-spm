@@ -253,10 +253,14 @@
 "lbl_open_existing_compliance_form" = "Abrir formulario existente";
 
 /* Cancel prompt: tables whose unsaved rows Cancel deletes */
-"msg_cancel_table_rows_one" = "%1$@ tiene %2$d filas de tabla que nunca se guardaron.";
-"msg_cancel_table_rows_one_single" = "%@ tiene 1 fila de tabla que nunca se guardó.";
-"msg_cancel_table_rows_other" = "%d tablas tienen filas que nunca se guardaron:";
 "msg_cancel_table_rows_item" = "• %1$@ (%2$d filas)";
 "msg_cancel_table_rows_item_single" = "• %@ (1 fila)";
 "msg_cancel_table_rows_more" = "+ %d más";
-"msg_cancel_table_rows_loss" = "Si cancelas, estas filas y cualquier otro cambio sin guardar se perderán permanentemente.";
+"msg_cancel_title" = "¿Salir de este formulario?";
+"msg_cancel_leave" = "Salir";
+"msg_cancel_keep_editing" = "Seguir editando";
+"msg_cancel_unsaved_header" = "Aún sin guardar:";
+"msg_cancel_unsaved_item" = "• %@";
+"msg_cancel_unsaved_loss" = "Los cambios sin guardar se perderán si sale ahora.";
+"msg_cancel_unsaved_loss_new_form" = "Este formulario nuevo y sus cambios se eliminarán si sale ahora.";
+"msg_cancel_new_form_empty" = "Este formulario nuevo aún no se ha guardado y se eliminará si sale ahora.";

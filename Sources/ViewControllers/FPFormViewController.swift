@@ -214,6 +214,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     var isPreviousForm: Bool = false
     /// True once this screen may have written a section to the local DB (a section save or an added section).
     var mayHaveSavedSections = false
+    /// Field values when the form was opened or last saved, by `fp_itemKey`. See `fp_rememberSavedFields`.
+    private var savedFields: [String: FPSavedField] = [:]
     var attachmentIndex:IndexPath?
     var isFileAttachedInIndex = [IndexPath:Bool]()
     var isInitialReload: Bool = true
@@ -406,6 +408,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         // Capture initial form state for change detection
         DispatchQueue.main.async {
             FPFormDataHolder.shared.captureInitialFormState()
+            self.fp_rememberSavedFields()
         }
         
         // Register memory warning observer
@@ -665,7 +668,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         if self.isNew{
             if FPUtility.isConnectedToNetwork(){
                 self.saveEmptyForm { [weak self] status in
-                    if status { self?.handleSectionControlUI() } else { self?.revertToPreviousSection() }
+                    if status { self?.handleSectionControlUI(isSectionSaved: true) } else { self?.revertToPreviousSection() }
                 }
             }else{
                 FPFormsServiceManager.uploadMediasAttached { [weak self] status in
@@ -674,7 +677,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                             if(isTableAttachmentUploaded){
                                 self?.fp_hideUploadStatusStrip()
                                 self?.offlinePartialSave(form: form, sectionIndex: self?.previousSection ?? 0) { [weak self] success in
-                                    if success { self?.handleSectionControlUI() } else { self?.revertToPreviousSection() }
+                                    if success { self?.handleSectionControlUI(isSectionSaved: true) } else { self?.revertToPreviousSection() }
                                 }
                             }else{
                                 self?.revertToPreviousSection()
@@ -693,7 +696,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
             if FPUtility.isConnectedToNetwork()  {
                 //sync form first if not created
                 self.continuePartialSave(form: form, isDismiss: false, sectionIndex: self.previousSection) { [weak self] success in
-                    if success { self?.handleSectionControlUI() } else { self?.revertToPreviousSection() }
+                    if success { self?.handleSectionControlUI(isSectionSaved: true) } else { self?.revertToPreviousSection() }
                 }
                 return
             }
@@ -716,7 +719,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                                     return
                                 }
                                 self?.fpClearTableDraftsForSection(formSection)
-                                self?.handleSectionControlUI()
+                                self?.handleSectionControlUI(isSectionSaved: true)
                             }
                         }else{
                             self?.revertToPreviousSection()
@@ -731,7 +734,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
 
         guard FPUtility.isConnectedToNetwork() else {
             self.continuePartialSave(form: form, isDismiss: false, sectionIndex: self.previousSection) { [weak self] success in
-                if success { self?.handleSectionControlUI() } else { self?.revertToPreviousSection() }
+                if success { self?.handleSectionControlUI(isSectionSaved: true) } else { self?.revertToPreviousSection() }
             }
             return
         }
@@ -746,7 +749,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     }, withNegativeAction: nil, style: .default, andHandler: nil)
                 }else{
                     self.continuePartialSave(form: form, isDismiss: false, sectionIndex: self.previousSection) { [weak self] success in
-                        if success { self?.handleSectionControlUI() } else { self?.revertToPreviousSection() }
+                        if success { self?.handleSectionControlUI(isSectionSaved: true) } else { self?.revertToPreviousSection() }
                     }
                 }
             }
@@ -1093,7 +1096,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         isRescan = false
         if self.section <= FPFormDataHolder.shared.getSectionCount() - 1{
             self.section += 1
-            handleSectionControlUI()
+            handleSectionControlUI(isSectionSaved: true)
         }else{
             self.stopLoadings()
         }
@@ -1103,15 +1106,17 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         isRescan = false
         if self.section > 0{
             self.section -= 1
-            self.handleSectionControlUI()
+            self.handleSectionControlUI(isSectionSaved: true)
         }else{
             self.stopLoadings()
         }
     }
     
-    func handleSectionControlUI(){
+    /// - Parameter isSectionSaved: true when the user moved to another section and the one they left was saved.
+    func handleSectionControlUI(isSectionSaved: Bool = false){
         self.stopLoadings()
         DispatchQueue.main.async {
+            if isSectionSaved { self.fp_rememberSavedFields() }
             let sections = FPFormDataHolder.shared.getFormSections()
             if sections.count == 1{
                 self.btnPrevious.isHidden = true
@@ -1890,6 +1895,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                         if error == nil {
                             // Only forget the failed files once they are safely recorded locally.
                             self.untrackPersistedFailedUploadFiles()
+                            // The whole form is on the device now, so Cancel must not list these values as lost.
+                            self.fp_rememberSavedFields()
                         }
                         completion?(error == nil)
                     }
@@ -2139,73 +2146,178 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
     // form data referencing them gets discarded on dismiss, orphaning them). Surface that
     // explicitly when it's actually true at the moment Cancel is tapped, rather than every time.
     private func fp_cancelConfirmationMessage() -> String {
-        let key = fpUploadStatusScope != nil ? "msg_are_sure_upload_in_progress" : "msg_are_sure_data_lost"
+        let key = fpUploadStatusScope != nil ? "msg_are_sure_upload_in_progress" : "msg_cancel_unsaved_loss"
         return FPLocalizationHelper.localize(key)
     }
 
-    /// A table whose autosaved draft holds rows that are not in the form. Cancel deletes that draft.
-    private struct FPPendingTableDraft {
+    /// Something Cancel would lose: an edited field, or a table with unsaved rows.
+    private struct FPUnsavedItem {
+        let key: String
         let name: String
+        /// Number of unsaved table rows. 0 for other fields, and for a table that only had rows removed.
         let rows: Int
     }
 
-    /// Cancel message that names the tables whose unsaved rows Cancel would delete. The upload-in-progress
-    /// message and the generic message are kept when no table has unsaved rows.
-    private func fp_cancelConfirmationMessage(pending: [FPPendingTableDraft]) -> String {
-        guard !pending.isEmpty, fpUploadStatusScope == nil else { return fp_cancelConfirmationMessage() }
-        // "1 row" has its own key (`<key>_single`) so the text reads in the singular.
-        func text(_ table: FPPendingTableDraft, key: String) -> String {
-            table.rows == 1
-                ? String(format: FPLocalizationHelper.localize("\(key)_single"), table.name)
-                : String(format: FPLocalizationHelper.localize(key), table.name, table.rows)
+    /// What a field held when the form was opened or last saved.
+    private struct FPSavedField {
+        let value: String
+        let details: String
+        let localFiles: Set<String>
+    }
+
+    /// Cancel message that lists what was edited and says when the new form itself will be removed.
+    /// The upload-in-progress message is kept as is.
+    /// - Parameter pending: tables whose autosaved draft rows are not in the form yet.
+    private func fp_cancelConfirmationMessage(pending: [FPUnsavedItem], removesForm: Bool) -> String {
+        guard fpUploadStatusScope == nil else { return fp_cancelConfirmationMessage() }
+        let pendingKeys = Set(pending.map(\.key))
+        let items = pending + fp_editedItems().filter { !pendingKeys.contains($0.key) }
+        guard !items.isEmpty else {
+            // Nothing can be named: no edits, or a change such as a removed file.
+            return removesForm
+                ? FPLocalizationHelper.localize("msg_cancel_new_form_empty")
+                : fp_cancelConfirmationMessage()
         }
-        var lines: [String]
-        if pending.count == 1, let table = pending.first {
-            lines = [text(table, key: "msg_cancel_table_rows_one")]
-        } else {
-            lines = [String(format: FPLocalizationHelper.localize("msg_cancel_table_rows_other"), pending.count)]
-            lines += pending.prefix(2).map { text($0, key: "msg_cancel_table_rows_item") }
-            if pending.count > 2 {
-                lines.append(String(format: FPLocalizationHelper.localize("msg_cancel_table_rows_more"), pending.count - 2))
+        let maxLines = 4
+        var lines = [FPLocalizationHelper.localize("msg_cancel_unsaved_header")]
+        lines += items.prefix(maxLines).map { item in
+            switch item.rows {
+            case 0: return String(format: FPLocalizationHelper.localize("msg_cancel_unsaved_item"), item.name)
+            // "1 row" has its own key so the text reads in the singular.
+            case 1: return String(format: FPLocalizationHelper.localize("msg_cancel_table_rows_item_single"), item.name)
+            default: return String(format: FPLocalizationHelper.localize("msg_cancel_table_rows_item"), item.name, item.rows)
             }
         }
-        return lines.joined(separator: "\n") + "\n\n" + FPLocalizationHelper.localize("msg_cancel_table_rows_loss")
+        if items.count > maxLines {
+            lines.append(String(format: FPLocalizationHelper.localize("msg_cancel_table_rows_more"), items.count - maxLines))
+        }
+        let loss = removesForm ? "msg_cancel_unsaved_loss_new_form" : "msg_cancel_unsaved_loss"
+        return lines.joined(separator: "\n") + "\n\n" + FPLocalizationHelper.localize(loss)
+    }
+
+    /// Remembers the current field values as saved. Used only for the text of the Cancel message.
+    private func fp_rememberSavedFields() {
+        var saved: [String: FPSavedField] = [:]
+        fp_forEachEditableField { key, _, field, localFiles in
+            saved[key] = FPSavedField(value: field.value ?? "", details: Self.fp_details(of: field), localFiles: localFiles)
+        }
+        savedFields = saved
+    }
+
+    /// Fields that differ from what was last saved, in form order. A field with no saved copy to compare
+    /// with (e.g. in a section added since) is left out.
+    private func fp_editedItems() -> [FPUnsavedItem] {
+        var items: [FPUnsavedItem] = []
+        fp_forEachEditableField { key, section, field, localFiles in
+            guard let saved = savedFields[key] else { return }
+            let value = field.value ?? ""
+            let details = Self.fp_details(of: field)
+            var isEdited = (details != saved.details && Self.fp_comparable(details) != Self.fp_comparable(saved.details)) || !localFiles.isSubset(of: saved.localFiles)
+            var rows = 0
+            if value != saved.value {
+                let type = field.getUIType()
+                if type == .TABLE || type == .TABLE_RESTRICTED {
+                    let changes = Self.fp_rowChanges(from: Self.fpFilledTableRows(saved.value), to: Self.fpFilledTableRows(value))
+                    rows = changes.edited
+                    isEdited = isEdited || rows > 0 || changes.hasRemoved
+                } else if !(saved.value.trim.isEmpty && value == field.defaultValue) {
+                    // A new form fills in default values as its fields appear; that is not an edit.
+                    isEdited = true
+                }
+            }
+            if isEdited {
+                items.append(FPUnsavedItem(key: key, name: Self.fp_itemName(section: section, field: field), rows: rows))
+            }
+        }
+        return items
+    }
+
+    private func fp_forEachEditableField(_ body: (_ key: String, _ section: FPSectionDetails, _ field: FPFieldDetails, _ localFiles: Set<String>) -> Void) {
+        let files = FPFormDataHolder.shared.getFiledFilesArray()
+        for (sectionIndex, section) in FPFormDataHolder.shared.getFormSections().enumerated() {
+            for (fieldIndex, field) in section.fields.enumerated() {
+                switch field.getUIType() {
+                // Auto-populated fields are filled by the app, not by the user.
+                case .LABEL, .TABLE_SUMMARY, .HIDDEN, .AUTO_POPULATE: continue
+                default: break
+                }
+                // Only files still on the device: uploaded ones can be loaded or dropped from memory without an edit.
+                let localFiles = (files[IndexPath(row: fieldIndex, section: sectionIndex)] ?? [])
+                    .filter { ($0.serverUrl ?? "").isEmpty }
+                    .compactMap { $0.filePath }
+                body(Self.fp_itemKey(section: section, field: field), section, field, Set(localFiles))
+            }
+        }
+    }
+
+    private static func fp_details(of field: FPFieldDetails) -> String {
+        guard field.getUIType() == .BUTTON_RADIO else { return "" }
+        return (field.attachments ?? "") + "\n" + (field.reasons ?? "")
+    }
+
+    /// Saving rewrites the reasons (key order, `id` moved to `reasonTemplateId`) without any edit, so leave those out.
+    private static func fp_comparable(_ details: String) -> [String] {
+        details.components(separatedBy: "\n").map { part in
+            let items = part.getArray()
+            guard !items.isEmpty else { return part }
+            return fpTableRowsJSON(items.map { $0.filter { $0.key != "id" && $0.key != "reasonTemplateId" } })
+        }
+    }
+
+    /// How many rows were added or changed, and whether any saved row is gone or changed. Row order is ignored.
+    private static func fp_rowChanges(from saved: [[String: Any]], to current: [[String: Any]]) -> (edited: Int, hasRemoved: Bool) {
+        var unmatched: [String: Int] = [:]
+        for row in saved { unmatched[fpTableRowsJSON([row]), default: 0] += 1 }
+        var edited = 0
+        for row in current {
+            let key = fpTableRowsJSON([row])
+            if let count = unmatched[key], count > 0 { unmatched[key] = count - 1 } else { edited += 1 }
+        }
+        return (edited, unmatched.values.contains { $0 > 0 })
+    }
+
+    /// Built from template ids and positions, because local and server ids change when the form is saved.
+    private static func fp_itemKey(section: FPSectionDetails, field: FPFieldDetails) -> String {
+        [section.templateId ?? section.name, section.sortPosition, field.templateId ?? field.name, field.sortPosition]
+            .map { $0 ?? "" }.joined(separator: "|")
+    }
+
+    /// "Section – Field", shortened so one long question cannot fill the alert.
+    private static func fp_itemName(section: FPSectionDetails, field: FPFieldDetails) -> String {
+        let names = [[section.displayName, section.name], [field.displayName, field.name]].compactMap { options -> String? in
+            guard let name = options.compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty }) else { return nil }
+            return name.count > 50 ? name.prefix(49) + "…" : name
+        }
+        return names.joined(separator: " – ")
     }
 
     /// Finds the tables in `sections` whose draft has filled rows that differ from the table value in the form.
     /// Calls `completion` on the main queue, in form order.
-    private func fp_fetchPendingTableDrafts(sections: [FPSectionDetails], completion: @escaping ([FPPendingTableDraft]) -> Void) {
-        var targets: [(name: String, sid: Int64?, oid: String?, saved: String)] = []
+    private func fp_fetchPendingTableDrafts(sections: [FPSectionDetails], completion: @escaping ([FPUnsavedItem]) -> Void) {
+        var targets: [(key: String, name: String, sid: Int64?, oid: String?, saved: String)] = []
         for section in sections {
-            let tables = section.fields.filter {
-                let type = $0.getUIType()
-                return type == .TABLE || type == .TABLE_RESTRICTED
-            }
-            let sectionName = [section.displayName, section.name].compactMap { $0 }.first { !$0.isEmpty } ?? ""
-            for field in tables {
-                var name = sectionName
-                if tables.count > 1 || name.isEmpty,
-                   let fieldName = [field.displayName, field.name].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
-                    name = name.isEmpty ? fieldName : "\(name) – \(fieldName)"
-                }
-                targets.append((name, field.sqliteId?.int64Value, field.objectId?.stringValue, field.value ?? ""))
+            for field in section.fields {
+                let type = field.getUIType()
+                guard type == .TABLE || type == .TABLE_RESTRICTED else { continue }
+                targets.append((Self.fp_itemKey(section: section, field: field), Self.fp_itemName(section: section, field: field),
+                                field.sqliteId?.int64Value, field.objectId?.stringValue, field.value ?? ""))
             }
         }
         guard !targets.isEmpty else { completion([]); return }
 
         let group = DispatchGroup()
         let lock = NSLock()
-        var found: [Int: FPPendingTableDraft] = [:]
+        var found: [Int: FPUnsavedItem] = [:]
         for (index, target) in targets.enumerated() {
             group.enter()
             FPTableDraftDatabaseManager().fetchDraftByMultiPath(draftKey: "", fieldLocalId: target.sid, fieldId: target.oid) { draft in
                 defer { group.leave() }
                 guard let draft, !draft.isEmpty else { return }
                 let draftRows = Self.fpFilledTableRows(draft)
-                guard !draftRows.isEmpty,
-                      Self.fpTableRowsJSON(draftRows) != Self.fpTableRowsJSON(Self.fpFilledTableRows(target.saved)) else { return }
+                let savedRows = Self.fpFilledTableRows(target.saved)
+                guard !draftRows.isEmpty, Self.fpTableRowsJSON(draftRows) != Self.fpTableRowsJSON(savedRows) else { return }
                 lock.lock()
-                found[index] = FPPendingTableDraft(name: target.name, rows: draftRows.count)
+                found[index] = FPUnsavedItem(key: target.key, name: target.name, rows: Self.fp_rowChanges(from: savedRows, to: draftRows).edited)
                 lock.unlock()
             }
         }
@@ -2242,7 +2354,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         if(isNew && !isFromHistory){
             fp_fetchPendingTableDrafts(sections: FPFormDataHolder.shared.getFormSectionsWithHidden()) { [weak self] pending in
                 guard let self else { return }
-                _ = FPUtility.showAlertController(title: FPLocalizationHelper.localize("alert_dialog_title"), andMessage: self.fp_cancelConfirmationMessage(pending: pending), completion: nil, withPositiveAction: FPLocalizationHelper.localize("Yes"), style: .default, andHandler: { (action) in
+                _ = FPUtility.showAlertController(title: FPLocalizationHelper.localize("msg_cancel_title"), andMessage: self.fp_cancelConfirmationMessage(pending: pending, removesForm: true), completion: nil, withPositiveAction: FPLocalizationHelper.localize("msg_cancel_leave"), style: .default, andHandler: { (action) in
                     if let form = FPFormDataHolder.shared.customForm, let _ = form.sqliteId{
                         FPFormsServiceManager.deleteFormLocally(form: form, ticketId: self.ticketId ?? 0, moduleId: FPFormMduleId) { form, error in
                             DispatchQueue.main.async {
@@ -2255,7 +2367,7 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                         AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
                         self.dismiss(isRefreshNeeded: true)
                     }
-                }, withNegativeAction: FPLocalizationHelper.localize("Cancel"), style: .default, andHandler: nil)
+                }, withNegativeAction: FPLocalizationHelper.localize("msg_cancel_keep_editing"), style: .default, andHandler: nil)
             }
         }else{
             // For existing forms, check if there are unsaved changes
@@ -2266,17 +2378,17 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     guard let self else { return }
                     // Show alert about unsaved changes
                     _ = FPUtility.showAlertController(
-                        title: FPLocalizationHelper.localize("alert_dialog_title"),
-                        andMessage: self.fp_cancelConfirmationMessage(pending: pending),
+                        title: FPLocalizationHelper.localize("msg_cancel_title"),
+                        andMessage: self.fp_cancelConfirmationMessage(pending: pending, removesForm: false),
                         completion: nil,
-                        withPositiveAction: FPLocalizationHelper.localize("Yes"),
+                        withPositiveAction: FPLocalizationHelper.localize("msg_cancel_leave"),
                         style: .default,
                         andHandler: { (action) in
                             AssetFormLinkingDatabaseManager().fetchAndRemoveNotConfirmedAssetLinkingForForm(FPFormDataHolder.shared.customForm)
                             self.fpClearTableDraftsKeepingUnsyncedSections()
                             self.closeWithoutSaving()
                         },
-                        withNegativeAction: FPLocalizationHelper.localize("Cancel"),
+                        withNegativeAction: FPLocalizationHelper.localize("msg_cancel_keep_editing"),
                         style: .default,
                         andHandler: nil
                     )

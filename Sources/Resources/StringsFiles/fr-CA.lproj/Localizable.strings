@@ -253,10 +253,14 @@
 "lbl_open_existing_compliance_form" = "Ouvrir le formulaire existant";
 
 /* Cancel prompt: tables whose unsaved rows Cancel deletes */
-"msg_cancel_table_rows_one" = "%1$@ contient %2$d lignes de tableau qui n'ont jamais été enregistrées.";
-"msg_cancel_table_rows_one_single" = "%@ contient 1 ligne de tableau qui n'a jamais été enregistrée.";
-"msg_cancel_table_rows_other" = "%d tableaux contiennent des lignes qui n'ont jamais été enregistrées :";
 "msg_cancel_table_rows_item" = "• %1$@ (%2$d lignes)";
 "msg_cancel_table_rows_item_single" = "• %@ (1 ligne)";
 "msg_cancel_table_rows_more" = "+ %d de plus";
-"msg_cancel_table_rows_loss" = "Si vous annulez, ces lignes et toutes les autres modifications non enregistrées seront définitivement perdues.";
+"msg_cancel_title" = "Quitter ce formulaire?";
+"msg_cancel_leave" = "Quitter";
+"msg_cancel_keep_editing" = "Continuer à modifier";
+"msg_cancel_unsaved_header" = "Pas encore enregistré :";
+"msg_cancel_unsaved_item" = "• %@";
+"msg_cancel_unsaved_loss" = "Les modifications non enregistrées seront perdues si vous quittez maintenant.";
+"msg_cancel_unsaved_loss_new_form" = "Ce nouveau formulaire et vos modifications seront supprimés si vous quittez maintenant.";
+"msg_cancel_new_form_empty" = "Ce nouveau formulaire n'est pas encore enregistré et sera supprimé si vous quittez maintenant.";

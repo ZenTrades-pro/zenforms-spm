@@ -271,8 +271,9 @@ class FPTableEditViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
         IQKeyboardManager.shared.isEnabled = false
         IQKeyboardToolbarManager.shared.isEnabled = false
-        IQKeyboardToolbarManager.shared.toolbarConfiguration.previousBarButtonConfiguration = IQBarButtonItemConfiguration(image: UIImage())
-        IQKeyboardToolbarManager.shared.toolbarConfiguration.nextBarButtonConfiguration = IQBarButtonItemConfiguration(image: UIImage())
+        // nil brings back the default up/down arrows for the form; an empty image left them invisible.
+        IQKeyboardToolbarManager.shared.toolbarConfiguration.previousBarButtonConfiguration = nil
+        IQKeyboardToolbarManager.shared.toolbarConfiguration.nextBarButtonConfiguration = nil
     }
     
     func registerAssetObservers(){
