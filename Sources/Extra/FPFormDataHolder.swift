@@ -1357,7 +1357,7 @@ struct FPFormDataHolder{
                 }
                 
                 // Hash field value (most common change)
-                hasher.combine(field.value ?? "")
+                hasher.combine(Self.comparableValue(field.value, uiType: uiType))
                 
                 // Hash type-specific data
                 if uiType == .BUTTON_RADIO {
@@ -1378,6 +1378,15 @@ struct FPFormDataHolder{
             }
         }
         return String(hasher.finalize())
+    }
+    
+    /// Saved text holds coded characters ("," is "__X2C__"), but fields write plain text back when they appear.
+    /// Decode it, so opening a form does not count as a change. Tables only change when edited, so they are
+    /// left as is to keep this fast.
+    static func comparableValue(_ value: String?, uiType: FPDynamicUITypes) -> String {
+        let value = value ?? ""
+        guard uiType != .TABLE, uiType != .TABLE_RESTRICTED, value.contains("__X") else { return value }
+        return FPUtility().fetchCompataibleSpecialCharsStringFromDB(strInput: value)
     }
     
     /// Marks the form as having unsaved changes

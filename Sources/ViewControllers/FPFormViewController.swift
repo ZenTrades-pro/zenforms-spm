@@ -2223,7 +2223,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
                     let changes = Self.fp_rowChanges(from: Self.fpFilledTableRows(saved.value), to: Self.fpFilledTableRows(value))
                     rows = changes.edited
                     isEdited = isEdited || rows > 0 || changes.hasRemoved
-                } else if !(saved.value.trim.isEmpty && value == field.defaultValue) {
+                } else if FPFormDataHolder.comparableValue(value, uiType: type) != FPFormDataHolder.comparableValue(saved.value, uiType: type),
+                          !(saved.value.trim.isEmpty && value == field.defaultValue) {
                     // A new form fills in default values as its fields appear; that is not an edit.
                     isEdited = true
                 }
