@@ -11,6 +11,10 @@ struct FPSectionDetailsTemplateDatabaseManager: FPDataBaseQueries {
     typealias successCompletionHandler = (_ success: Bool)->()
     typealias completionHandler = ()->()
 
+    /// True only while saving downloaded blank templates (`FPFormTemplateModuleId`). Forms filled in without a ticket
+    /// are stored in this table too, and their logs must stay in full. See `FPTemplateSaveLogScope`.
+    var isBlankTemplate = false
+
     func getDeleteQuery() -> String {
         return "DELETE FROM \(FPSectionDetailsTemplateDatabaseManager.getTableName())\n"
     }
@@ -183,7 +187,7 @@ struct FPSectionDetailsTemplateDatabaseManager: FPDataBaseQueries {
         for item in sectionDetails {
             FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([self.getInsertQuery(for: item)], dbManager: self) { success in
                 if success, let sectionId = item.objectStringId {
-                    FPFieldDetailsTemplateDatabaseManager().insertFieldDetails(item.fields, sectionId) {}
+                    FPFieldDetailsTemplateDatabaseManager(isBlankTemplate: isBlankTemplate).insertFieldDetails(item.fields, sectionId) {}
                 }
             }
         }
@@ -192,7 +196,7 @@ struct FPSectionDetailsTemplateDatabaseManager: FPDataBaseQueries {
     func updateSectionDetail(_ sectionDetail: FPSectionDetails, completion: @escaping successCompletionHandler) {
         FPLocalDatabaseManager.shared.executeInsertUpdateDeleteQuery([self.getUpdateQuery(item: sectionDetail)], dbManager: self) { success in
             for item in sectionDetail.fields {
-                FPFieldDetailsTemplateDatabaseManager().updateFieldDetail(item) { success in
+                FPFieldDetailsTemplateDatabaseManager(isBlankTemplate: isBlankTemplate).updateFieldDetail(item) { success in
                 }
             }
             completion(success)

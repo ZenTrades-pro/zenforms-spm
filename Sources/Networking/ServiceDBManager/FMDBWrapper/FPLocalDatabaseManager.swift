@@ -255,6 +255,11 @@ extension FPLocalDatabaseManager{
                 FPBulkSaveLogScope.record(queryString)
                 return
             }
+            // Blank form templates: one summary instead of one log per field and section.
+            if FPTemplateSaveLogScope.covers(dbManager, queryString) {
+                FPTemplateSaveLogScope.record(queryString)
+                return
+            }
         }
         if let loggerModal = dbManager.fpLoggerModal {
             loggerModal.message = queryString

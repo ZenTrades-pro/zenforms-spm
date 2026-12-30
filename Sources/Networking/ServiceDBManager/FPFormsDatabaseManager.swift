@@ -473,7 +473,7 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
                     if let result = results.first, let lastInsertedId = result["lastInsertedId"] as? NSNumber {
                         dbform.sqliteId = lastInsertedId
                         if ticketId == 0 {
-                            FPSectionDetailsTemplateDatabaseManager().insertSectionDetails(dbform.sections ?? [], FPUtility.getStringValue(form.objectId) ?? "") {
+                            FPSectionDetailsTemplateDatabaseManager(isBlankTemplate: moduleId == FPFormTemplateModuleId).insertSectionDetails(dbform.sections ?? [], FPUtility.getStringValue(form.objectId) ?? "") {
                                 completion(dbform, true)
                             }
                         }else {
@@ -533,7 +533,7 @@ struct FPFormsDatabaseManager : FPDataBaseQueries {
                         // we update sectionDetails by sqlite id so we directly write for sectionTemplate
                         for item in newSections {
                             if let _ = item.objectStringId{
-                                FPSectionDetailsTemplateDatabaseManager().updateSectionDetail(item) {success in }
+                                FPSectionDetailsTemplateDatabaseManager(isBlankTemplate: moduleId == FPFormTemplateModuleId).updateSectionDetail(item) {success in }
                             }
                         }
                         completion(form, success)
