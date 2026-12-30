@@ -297,6 +297,9 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         // Picker only, nothing is typed: with autocorrect on, UIKit blocks the main thread on tap (BB-14599)
         txtFieldSection.autocorrectionType = .no
         txtFieldSection.spellCheckingType = .no
+        // iPad shortcut bar: no undo, redo, paste, B, I or U above the section wheel
+        txtFieldSection.inputAssistantItem.leadingBarButtonGroups = []
+        txtFieldSection.inputAssistantItem.trailingBarButtonGroups = []
         txtFieldSection.isUserInteractionEnabled = true
     }
     
