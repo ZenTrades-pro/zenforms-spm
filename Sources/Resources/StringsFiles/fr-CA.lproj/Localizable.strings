@@ -257,8 +257,8 @@
 "msg_cancel_table_rows_item_single" = "• %@ (1 ligne)";
 "msg_cancel_table_rows_more" = "+ %d de plus";
 "msg_cancel_title" = "Quitter ce formulaire?";
-"msg_cancel_leave" = "Quitter";
-"msg_cancel_keep_editing" = "Continuer à modifier";
+"msg_cancel_leave" = "Oui, quitter";
+"msg_cancel_keep_editing" = "Non, rester";
 "msg_cancel_unsaved_header" = "Pas encore enregistré :";
 "msg_cancel_unsaved_item" = "• %@";
 "msg_cancel_unsaved_loss" = "Les modifications non enregistrées seront perdues si vous quittez maintenant.";

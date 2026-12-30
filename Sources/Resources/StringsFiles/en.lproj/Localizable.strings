@@ -257,8 +257,8 @@
 "msg_cancel_table_rows_item_single" = "• %@ (1 row)";
 "msg_cancel_table_rows_more" = "+ %d more";
 "msg_cancel_title" = "Leave this form?";
-"msg_cancel_leave" = "Leave";
-"msg_cancel_keep_editing" = "Keep Editing";
+"msg_cancel_leave" = "Yes, Leave";
+"msg_cancel_keep_editing" = "No, Stay";
 "msg_cancel_unsaved_header" = "Not saved yet:";
 "msg_cancel_unsaved_item" = "• %@";
 "msg_cancel_unsaved_loss" = "Unsaved changes will be lost if you leave now.";
