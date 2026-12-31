@@ -171,6 +171,8 @@ class FPFormViewController: UIViewController, UINavigationControllerDelegate {
         
     var shownAlertForPull = 0
     var section = 0
+    /// The section the form last showed, so a refresh of the same section keeps the scroll position.
+    private var shownSection = 0
     /// Section chosen on the section picker's wheel. Applied only when Done is tapped, so closing the picker any
     /// other way leaves the form on the section it shows (it used to move `section` without redrawing, and Next
     /// then went past the last section to a blank page).
@@ -3899,6 +3901,14 @@ extension FPFormViewController: UIPickerViewDelegate {
         }
         if isSectionNameRefresh == false{
             self.formTableView.reloadData()
+            if self.shownSection != self.section {
+                self.shownSection = self.section
+                // Open a new section at its first field. Setting contentOffset here does not hold: the rows get their
+                // real heights afterwards and move it again.
+                if self.formTableView.numberOfRows(inSection: 0) > 0 {
+                    self.formTableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
+                }
+            }
         }
     }
 }
