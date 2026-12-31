@@ -3200,12 +3200,10 @@ extension FPFormViewController: UITableViewDataSource,UITableViewDelegate{
     
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         if let cell = cell as? FPTableCollectionViewCell {
-            // Do layout immediately without delay to prevent async block pileup
-            // Remove nested reloadData() as it causes scroll hangs
-            cell.collMain.layoutIfNeeded()
+            // Configuring the cell already marked the preview for a redraw, so draw it once here.
+            // Do not reload it again: that builds every preview cell a second time.
             cell.setNeedsLayout()
             cell.layoutIfNeeded()
-            cell.recalculateLayout()
         }
     }
     

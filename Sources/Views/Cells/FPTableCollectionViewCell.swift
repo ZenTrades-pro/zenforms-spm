@@ -54,8 +54,6 @@ class FPTableCollectionViewCell: UITableViewCell {
                 collMain.delegate = viewModel
             }
             
-            // Force layout recalculation when cellItem changes
-            // This will reload data and recalculate layout
             recalculateLayout()
         }
     }
@@ -71,26 +69,8 @@ class FPTableCollectionViewCell: UITableViewCell {
             viewModel?.maxPreviewRows = 5
             collMain.dataSource = viewModel
             collMain.delegate = viewModel
-            layout.isNew = true
             layout.delegate = viewModel
-            collMain.reloadData()
-            
-            // Force layout recalculation after data is loaded
-            // If cellItem already exists, ensure layout recalculates with current data
-            if cellItem != nil {
-                DispatchQueue.main.async { [weak self] in
-                    self?.recalculateLayout()
-                }
-            } else {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self else { return }
-                    // Even without cellItem, ensure layout is ready when bounds become valid
-                    if self.collMain.bounds.width > 0 && self.collMain.bounds.height > 0 {
-                        layout.invalidateLayout()
-                        self.collMain.layoutIfNeeded()
-                    }
-                }
-            }
+            recalculateLayout()
         }
     }
     
@@ -193,11 +173,6 @@ class FPTableCollectionViewCell: UITableViewCell {
         // Update row count label
         updateRowCountLabel()
         updateEmptyAssetFormState(for: item)
-
-        // Force layout recalculation after configuration
-        DispatchQueue.main.async { [weak self] in
-            self?.recalculateLayout()
-        }
     }
 
     private func updateEmptyAssetFormState(for item: FPFieldDetails) {
@@ -233,42 +208,15 @@ class FPTableCollectionViewCell: UITableViewCell {
         }
     }
     
+    /// Marks the preview for a redraw. It is drawn once, in the next layout pass: forcing a layout here
+    /// built every preview cell again for each caller (4 times per table when a section opened).
     func recalculateLayout() {
         guard let layout = collMain.collectionViewLayout as? FPQueAnsCollectionViewLayout else {
             return
         }
-        
-        // Always reload data first - this ensures cells are created and data source is queried
-        // Data loading doesn't require valid bounds
         collMain.reloadData()
-        
-        // Only do layout calculations if collection view has valid bounds
-        // This prevents incorrect calculations when cell is off-screen with zero bounds
-        guard collMain.bounds.width > 0 && collMain.bounds.height > 0 else {
-            // If bounds are invalid, schedule layout recalculation for later
-            // But data is already loaded, so cells will be created when bounds become valid
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                if self.collMain.bounds.width > 0 && self.collMain.bounds.height > 0 {
-                    layout.isNew = true
-                    layout.invalidateLayout()
-                    self.collMain.layoutIfNeeded()
-                }
-            }
-            return
-        }
-        
-        // Clear layout cache to force recalculation
         layout.isNew = true
         layout.invalidateLayout()
-        
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.collMain.layoutIfNeeded()
-            layout.invalidateLayout()
-            self.collMain.setNeedsLayout()
-            self.collMain.layoutIfNeeded()
-        }
     }
     
     private var previousBounds: CGRect = .zero
