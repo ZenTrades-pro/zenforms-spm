@@ -46,14 +46,28 @@ struct AlamofireFPRequestContext {
 
 
 /// Masks secret values that APIs return in response bodies (login token, payment gateway key) before they are logged.
+/// `requestId` is included because the server sends a refreshed access token in it. The login reply uses the hyphenated names.
 /// Works on the already-serialised message, so it adds no extra copy of the parsed JSON.
 enum FPLogSecretMasker {
     private static let regex = try? NSRegularExpression(
-        pattern: "\"(accessToken|refreshToken|fattmerchantAPIKey)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\"")
+        pattern: "\"(requestId|access-?[tT]oken|refresh-?[tT]oken|fattmerchantAPIKey)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\"")
+    private static let prefixRegex = try? NSRegularExpression(
+        pattern: "\"(requestId|access-?[tT]oken|refresh-?[tT]oken|fattmerchantAPIKey)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*(?:\"|\\\\?$)")
+
+    /// Raw start of a response body, for summary logs. Masked before it is embedded in the log JSON:
+    /// embedding escapes the quotes, and `mask` would no longer find the secrets. Also covers a secret cut
+    /// off at the end of the prefix.
+    static func maskedPrefix(of data: Data, maxBytes: Int) -> String {
+        let text = String(decoding: data.prefix(maxBytes), as: UTF8.self)
+        let range = NSRange(text.startIndex..., in: text)
+        guard let prefixRegex, prefixRegex.firstMatch(in: text, range: range) != nil else { return text }
+        return prefixRegex.stringByReplacingMatches(in: text, options: [], range: range,
+                                                    withTemplate: "\"$1\":\"Removed for security\"")
+    }
 
     static func mask(_ message: String) -> String {
-        guard let regex, message.contains("Token\"") || message.contains("APIKey\"") else { return message }
         let range = NSRange(message.startIndex..., in: message)
+        guard let regex, regex.firstMatch(in: message, range: range) != nil else { return message }
         return regex.stringByReplacingMatches(in: message, options: [], range: range,
                                               withTemplate: "\"$1\":\"Removed for security\"")
     }
@@ -105,10 +119,10 @@ class FPNetworkLogger {
         if let data = responseData?.data {
             if loggerModalForRoute?.summarizesSuccessBody == true && isSuccessResponse {
                 // No JSON parse: log byte size plus the first ~1 KB so an app-level error in a 200 is still visible.
-                dictionary["responseBody"] = String(decoding: data.prefix(1_000), as: UTF8.self) + "... [summary only]"
+                dictionary["responseBody"] = FPLogSecretMasker.maskedPrefix(of: data, maxBytes: 1_000) + "... [summary only]"
                 dictionary["responseBytes"] = data.count
             } else if let maxBytes = loggerModalForRoute?.errorBodyMaxBytes, data.count > maxBytes {
-                dictionary["responseBody"] = String(decoding: data.prefix(maxBytes), as: UTF8.self) + "... [Truncated]"
+                dictionary["responseBody"] = FPLogSecretMasker.maskedPrefix(of: data, maxBytes: maxBytes) + "... [Truncated]"
                 dictionary["responseBytes"] = data.count
             } else {
                 var json: [String: Any]?

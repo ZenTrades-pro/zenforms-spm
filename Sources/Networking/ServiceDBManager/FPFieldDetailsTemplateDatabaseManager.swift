@@ -11,6 +11,10 @@ struct FPFieldDetailsTemplateDatabaseManager: FPDataBaseQueries {
     typealias successCompletionHandler = (_ success: Bool)->()
     typealias completionHandler = ()->()
 
+    /// True only while saving downloaded blank templates (`FPFormTemplateModuleId`). Forms filled in without a ticket
+    /// are stored in this table too, and their logs must stay in full. See `FPTemplateSaveLogScope`.
+    var isBlankTemplate = false
+
     var fpLoggerModal: FPLoggerModal? {
         let ddLoggerModal = FPLoggerModal()
         return ddLoggerModal

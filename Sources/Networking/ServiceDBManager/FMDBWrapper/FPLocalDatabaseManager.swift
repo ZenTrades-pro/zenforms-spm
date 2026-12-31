@@ -207,7 +207,10 @@ extension FPLocalDatabaseManager{
             if let result = try self.dbWriter?.read({ [unowned self] db -> [[String:Any]] in
                 return self.fetchResults(db, dbManager, strQuery)
             }) {
-                self.printAndSendLogToDatadog(dbManager, queryString: "Query: \(strQuery) Results: \(result.count) rows")
+                // Read logs are off unless turned on remotely. Reads inside a bulk save are still counted for its summary.
+                if FPLogDetail.isReadLoggingOn || DispatchQueue.getSpecific(key: FPBulkSaveLogScope.key) == true {
+                    self.printAndSendLogToDatadog(dbManager, queryString: "Query: \(strQuery) Results: \(result.count) rows")
+                }
                 completionHandler(result)
             }else {
                 completionHandler([[String:Any]]())
@@ -250,6 +253,11 @@ extension FPLocalDatabaseManager{
             // Statements run by the /bulk save are counted and sent as one summary (see FPBulkSaveLogScope).
             if inBulkSave ?? (DispatchQueue.getSpecific(key: FPBulkSaveLogScope.key) == true) {
                 FPBulkSaveLogScope.record(queryString)
+                return
+            }
+            // Blank form templates: one summary instead of one log per field and section.
+            if FPTemplateSaveLogScope.covers(dbManager, queryString) {
+                FPTemplateSaveLogScope.record(queryString)
                 return
             }
         }
